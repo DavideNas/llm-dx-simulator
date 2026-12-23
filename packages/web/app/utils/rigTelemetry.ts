@@ -1,0 +1,167 @@
+import type { HardwareProfile } from '~/types/simulator'
+import type { ParsedRigResult } from '~/utils/rigResolver'
+
+export interface DerivedTelemetry {
+  name: string
+  mode: HardwareProfile['mode']
+  vramGb: number
+  vramBandwidthGBs: number
+  ramGb: number
+  ramBandwidthGBs: number
+  estimatedWatts: number
+  sources: {
+    vram: 'db' | 'text' | 'fallback'
+    vramBw: 'db' | 'fallback'
+    ram: 'db' | 'text' | 'fallback'
+    ramBw: 'db' | 'estimated'
+    watts: 'db' | 'estimated'
+  }
+  notes: string[]
+}
+
+function toFiniteNumber(value: unknown, fallback: number): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return fallback
+}
+
+export function deriveTelemetryFromRig(
+  parsed: ParsedRigResult,
+  options?: {
+    ramChannels?: number
+    ddr5MtPerSec?: number
+    manualMode?: HardwareProfile['mode']
+  }
+): DerivedTelemetry {
+  const notes: string[] = []
+  const gpu = parsed.matchedGpu
+  const cpu = parsed.matchedCpu
+  const ram = parsed.matchedRam
+
+  const isUnified =
+    cpu?.topology === 'unified' ||
+    ram?.topology === 'unified' ||
+    gpu?.memoryType === 'UNIFIED'
+
+  // 1. VRAM & Bandwidth VRAM
+  const rawVramGb = gpu?.vramGb ?? parsed.gpuVramGb ?? 0
+  const vramGb = Math.max(0, toFiniteNumber(rawVramGb, 0))
+  const vramSource: DerivedTelemetry['sources']['vram'] = gpu
+    ? 'db'
+    : parsed.gpuVramGb
+      ? 'text'
+      : 'fallback'
+
+  const vramBandwidthGBs = Math.max(
+    0,
+    toFiniteNumber(gpu?.bandwidthGBs, vramGb > 0 ? 256 : 0)
+  )
+  const vramBwSource: DerivedTelemetry['sources']['vramBw'] =
+    gpu && typeof gpu.bandwidthGBs === 'number' && Number.isFinite(gpu.bandwidthGBs)
+      ? 'db'
+      : 'fallback'
+
+  // 2. RAM di sistema & Banda RAM
+  const ramGb = Math.max(1, toFiniteNumber(ram?.capacityGb ?? parsed.ramGb, 32))
+  const ramSource: DerivedTelemetry['sources']['ram'] = ram
+    ? 'db'
+    : parsed.ramGb
+      ? 'text'
+      : 'fallback'
+
+  const dbChannels = toFiniteNumber(ram?.channels ?? cpu?.channelsMax, isUnified ? 8 : 2)
+  const optChannels = toFiniteNumber(options?.ramChannels, dbChannels)
+  const channels = Math.max(1, Math.min(dbChannels, optChannels))
+  const mtPerSec = Math.max(800, toFiniteNumber(ram?.mtPerSec ?? options?.ddr5MtPerSec, 5600))
+
+  const hasDbRamBw = typeof ram?.bandwidthGBs === 'number' && Number.isFinite(ram.bandwidthGBs) && ram.bandwidthGBs > 0
+  const ramBandwidthGBs = hasDbRamBw
+    ? Number(ram.bandwidthGBs.toFixed(1))
+    : Number(((mtPerSec * 8 * channels) / 1000).toFixed(1))
+  const ramBwSource: DerivedTelemetry['sources']['ramBw'] = hasDbRamBw ? 'db' : 'estimated'
+
+  // 3. Modalità memoria
+  const mode: HardwareProfile['mode'] =
+    options?.manualMode ??
+    (isUnified
+      ? 'unified'
+      : vramGb === 0
+        ? 'cpu-only'
+        : parsed.isLaptop
+          ? 'hybrid-offload'
+          : 'dedicated')
+
+  // 4. Potenza (TDP) con sanitizzazione rigorosa
+  const gpuFallbackWatts = isUnified ? 0 : vramGb > 0 ? 150 : 0
+  const cpuFallbackWatts = isUnified ? 140 : parsed.isLaptop ? 45 : 95
+
+  const hasDbGpuWatts =
+    typeof gpu?.tdpWatts === 'number' && Number.isFinite(gpu.tdpWatts) && gpu.tdpWatts >= 0
+  const hasDbCpuWatts =
+    typeof cpu?.tdpWatts === 'number' && Number.isFinite(cpu.tdpWatts) && cpu.tdpWatts > 0
+
+  const gpuWatts = hasDbGpuWatts ? gpu.tdpWatts : gpuFallbackWatts
+  const cpuWatts = hasDbCpuWatts ? cpu.tdpWatts : cpuFallbackWatts
+
+  const estimatedWatts = Math.max(1, Math.round(gpuWatts + cpuWatts))
+
+  const wattsSource: DerivedTelemetry['sources']['watts'] = isUnified
+    ? hasDbCpuWatts
+      ? 'db'
+      : 'estimated'
+    : mode === 'cpu-only'
+      ? hasDbCpuWatts
+        ? 'db'
+        : 'estimated'
+      : hasDbGpuWatts && hasDbCpuWatts
+        ? 'db'
+        : 'estimated'
+
+  if (!gpu && parsed.gpuQuery && !isUnified) {
+    notes.push(`GPU "${parsed.gpuQuery}" non nel DB: banda VRAM stimata.`)
+  }
+  if (gpu && !hasDbGpuWatts && !isUnified) {
+    notes.push(`GPU "${gpu.name}" senza TDP nel DB: stima ${gpuWatts}W.`)
+  }
+  if (cpu && !hasDbCpuWatts) {
+    notes.push(`CPU "${cpu.name}" senza TDP nel DB: stima ${cpuWatts}W.`)
+  }
+  if (ram) {
+    notes.push(
+      `RAM da DB: ${ram.name} (${ram.topology}, ${ramBandwidthGBs} GB/s).`
+    )
+  } else if (!cpu) {
+    notes.push(`CPU non nel DB: stima host ${cpuWatts}W (${channels}ch ${mtPerSec} MT/s).`)
+  }
+  if (parsed.matchedStorage) {
+    notes.push(
+      `Storage rilevato: ${parsed.matchedStorage.name} (~${parsed.matchedStorage.seqReadGBs} GB/s).`
+    )
+  }
+
+  const label =
+    gpu && cpu
+      ? `${gpu.name} + ${cpu.name}`
+      : cpu?.name || gpu?.name || parsed.gpuQuery || parsed.raw.slice(0, 48) || 'Custom Rig'
+
+  return {
+    name: label,
+    mode,
+    vramGb,
+    vramBandwidthGBs,
+    ramGb,
+    ramBandwidthGBs,
+    estimatedWatts,
+    sources: {
+      vram: vramSource,
+      vramBw: vramBwSource,
+      ram: ramSource,
+      ramBw: ramBwSource,
+      watts: wattsSource
+    },
+    notes
+  }
+}

@@ -1,0 +1,124 @@
+[
+  {
+    "id": "rx-9070-xt-16gb",
+    "vendor": "amd",
+    "name": "ASUS PRIME RX 9070 XT OC 16GB",
+    "aliases": ["rx 9070 xt", "9070 xt", "radeon rx 9070 xt", "prime rx 9070 xt"],
+    "vramGb": 16,
+    "memoryType": "GDDR6",
+    "bandwidthGBs": 640,
+    "tdpWatts": 304,
+    "priceEur": 1049.99
+  },
+  {
+    "id": "rtx-5060-ti-16gb",
+    "vendor": "nvidia",
+    "name": "NVIDIA GeForce RTX 5060 Ti 16GB",
+    "aliases": ["rtx 5060 ti", "5060 ti 16gb", "geforce rtx 5060 ti"],
+    "vramGb": 16,
+    "memoryType": "GDDR7",
+    "bandwidthGBs": 448,
+    "tdpWatts": 180,
+    "priceEur": null
+  },
+  {
+    "id": "rtx-5070-ti-16gb",
+    "vendor": "nvidia",
+    "name": "ASUS PRIME RTX 5070 Ti OC 16GB",
+    "aliases": ["rtx 5070 ti", "5070 ti", "prime rtx 5070 ti"],
+    "vramGb": 16,
+    "memoryType": "GDDR7",
+    "bandwidthGBs": 896,
+    "tdpWatts": 300,
+    "priceEur": 1299
+  },
+  {
+    "id": "rtx-5070-ti-laptop",
+    "vendor": "nvidia",
+    "name": "GeForce RTX 5070 Ti (Laptop)",
+    "aliases": ["rtx 5070 ti laptop", "5070 ti mobile"],
+    "vramGb": 12,
+    "memoryType": "GDDR7",
+    "bandwidthGBs": 448,
+    "tdpWatts": 115,
+    "isLaptopDefault": true,
+    "priceEur": null
+  },
+  {
+    "id": "rtx-5080-16gb",
+    "vendor": "nvidia",
+    "name": "NVIDIA GeForce RTX 5080 16GB",
+    "aliases": ["rtx 5080", "5080", "geforce rtx 5080"],
+    "vramGb": 16,
+    "memoryType": "GDDR7",
+    "bandwidthGBs": 960,
+    "tdpWatts": 360,
+    "priceEur": null
+  },
+  {
+    "id": "rtx-5090-32gb",
+    "vendor": "nvidia",
+    "name": "NVIDIA GeForce RTX 5090 32GB",
+    "aliases": ["rtx 5090", "5090", "geforce rtx 5090"],
+    "vramGb": 32,
+    "memoryType": "GDDR7",
+    "bandwidthGBs": 1792,
+    "tdpWatts": 575,
+    "priceEur": null
+  },
+  {
+    "id": "rtx-4090-24gb",
+    "vendor": "nvidia",
+    "name": "NVIDIA GeForce RTX 4090 24GB",
+    "aliases": ["rtx 4090", "4090", "geforce rtx 4090"],
+    "vramGb": 24,
+    "memoryType": "GDDR6X",
+    "bandwidthGBs": 1008,
+    "tdpWatts": 450,
+    "priceEur": null
+  },
+  {
+    "id": "rx-7900-xtx-24gb",
+    "vendor": "amd",
+    "name": "AMD Radeon RX 7900 XTX 24GB",
+    "aliases": ["rx 7900 xtx", "7900 xtx", "radeon 7900 xtx"],
+    "vramGb": 24,
+    "memoryType": "GDDR6",
+    "bandwidthGBs": 960,
+    "tdpWatts": 355,
+    "priceEur": null
+  },
+  {
+    "id": "rtx-a6000-48gb",
+    "vendor": "nvidia",
+    "name": "NVIDIA RTX A6000 48GB",
+    "aliases": ["rtx a6000", "a6000", "quadro rtx a6000"],
+    "vramGb": 48,
+    "memoryType": "GDDR6",
+    "bandwidthGBs": 768,
+    "tdpWatts": 300,
+    "priceEur": null
+  },
+  {
+    "id": "rtx-6000-ada-48gb",
+    "vendor": "nvidia",
+    "name": "NVIDIA RTX 6000 Ada 48GB",
+    "aliases": ["rtx 6000 ada", "6000 ada", "ada 6000"],
+    "vramGb": 48,
+    "memoryType": "GDDR6",
+    "bandwidthGBs": 960,
+    "tdpWatts": 300,
+    "priceEur": null
+  },
+  {
+    "id": "nvidia-gb10-unified",
+    "vendor": "nvidia",
+    "name": "NVIDIA GB10 Blackwell GPU (Unified)",
+    "aliases": ["gb10", "nvidia gb10", "gb10 superchip", "dgx spark"],
+    "vramGb": 128,
+    "memoryType": "UNIFIED",
+    "bandwidthGBs": 273.0,
+    "tdpWatts": 0,
+    "priceEur": null
+  }
+]

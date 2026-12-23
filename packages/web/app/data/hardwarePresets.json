@@ -1,0 +1,92 @@
+[
+  {
+    "id": "rtx-5090-workstation",
+    "name": "RTX 5090 + DDR5-6000 64GB",
+    "mode": "dedicated",
+    "vramGb": 32,
+    "vramBandwidthGBs": 1792,
+    "ramGb": 64,
+    "ramBandwidthGBs": 96,
+    "estimatedWatts": 695
+  },
+  {
+    "id": "proart-p16-5070ti",
+    "name": "ASUS ProArt P16 (RTX 5070 Ti Laptop)",
+    "mode": "hybrid-offload",
+    "vramGb": 12,
+    "vramBandwidthGBs": 448,
+    "ramGb": 32,
+    "ramBandwidthGBs": 96,
+    "estimatedWatts": 160
+  },
+  {
+    "id": "unified-128gb",
+    "name": "Unified Memory 128GB",
+    "mode": "unified",
+    "vramGb": 128,
+    "vramBandwidthGBs": 546,
+    "ramGb": 128,
+    "ramBandwidthGBs": 546,
+    "estimatedWatts": 140
+  },
+  {
+    "id": "rtx-5060-ti-16-ddr5-32",
+    "name": "RTX 5060 Ti 16GB + DDR5 32GB",
+    "mode": "dedicated",
+    "vramGb": 16,
+    "vramBandwidthGBs": 448,
+    "ramGb": 32,
+    "ramBandwidthGBs": 89.6,
+    "estimatedWatts": 275
+  },
+  {
+    "id": "rtx-4090-24-ddr5-64",
+    "name": "RTX 4090 24GB + DDR5 64GB",
+    "mode": "dedicated",
+    "vramGb": 24,
+    "vramBandwidthGBs": 1008,
+    "ramGb": 64,
+    "ramBandwidthGBs": 96,
+    "estimatedWatts": 540
+  },
+  {
+    "id": "rtx-5090-32-ddr5-64",
+    "name": "RTX 5090 32GB + DDR5 64GB",
+    "mode": "dedicated",
+    "vramGb": 32,
+    "vramBandwidthGBs": 1792,
+    "ramGb": 64,
+    "ramBandwidthGBs": 96,
+    "estimatedWatts": 660
+  },
+  {
+    "id": "mac-studio-m4-max-128",
+    "name": "Mac Studio M4 Max 128GB",
+    "mode": "unified",
+    "vramGb": 128,
+    "vramBandwidthGBs": 546,
+    "ramGb": 128,
+    "ramBandwidthGBs": 546,
+    "estimatedWatts": 140
+  },
+  {
+    "id": "strix-halo-128",
+    "name": "Ryzen AI Max+ 395 128GB",
+    "mode": "unified",
+    "vramGb": 128,
+    "vramBandwidthGBs": 256,
+    "ramGb": 128,
+    "ramBandwidthGBs": 256,
+    "estimatedWatts": 120
+  },
+  {
+    "id": "rtx-pro-6000-96",
+    "name": "RTX PRO 6000 96GB",
+    "mode": "dedicated",
+    "vramGb": 96,
+    "vramBandwidthGBs": 1597,
+    "ramGb": 128,
+    "ramBandwidthGBs": 115,
+    "estimatedWatts": 680
+  }
+]

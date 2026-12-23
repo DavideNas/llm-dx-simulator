@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "workspaces": [
+    "packages/core",
+    "packages/web"
+  ],
+  "scripts": {
+    "dev:web": "npm --workspace=packages/web run dev",
+    "build:web": "npm --workspace=packages/web run generate"
+  }
+}

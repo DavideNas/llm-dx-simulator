@@ -1,0 +1,369 @@
+<script setup lang="ts">
+import hardwarePresetsJson from '~/data/hardwarePresets.json'
+import type { HardwareProfile, ModelSpec } from '~/types/simulator'
+import { loadCustomPresets, type CustomPresetRecord } from '~/utils/customPresets'
+
+const route = useRoute()
+const router = useRouter()
+
+const basePresets = hardwarePresetsJson as HardwareProfile[]
+const customPresets = ref<CustomPresetRecord[]>([])
+
+const hardwarePresets = computed<CustomPresetRecord[]>(() => [
+  ...customPresets.value,
+  ...basePresets
+])
+
+const modelPresets: ModelSpec[] = [
+  {
+    id: 'qwen-coder-32b-q4',
+    name: 'Qwen2.5-Coder 32B (Q4_K_M)',
+    paramsB: 32,
+    weightGb: 19.5,
+    bandwidthEfficiency: 0.75
+  },
+  {
+    id: 'llama-70b-q4',
+    name: 'Llama 3.3 70B (Q4_K_M)',
+    paramsB: 70,
+    weightGb: 40.5,
+    bandwidthEfficiency: 0.72
+  },
+  {
+    id: 'deepseek-r1-32b-q4',
+    name: 'DeepSeek-R1 Distill 32B (Q4)',
+    paramsB: 32,
+    weightGb: 19.8,
+    bandwidthEfficiency: 0.74
+  },
+  {
+    id: 'gemma-27b-q4',
+    name: 'Gemma 3 27B (Q4_K_M)',
+    paramsB: 27,
+    weightGb: 16.5,
+    bandwidthEfficiency: 0.78
+  }
+]
+
+const samplePromptResponse = `// Analisi DX — Split-Screen Inference Check
+export function planOffload(vramGb: number, weightGb: number) {
+  const ratio = Math.min(1, vramGb / Math.max(weightGb, 1))
+  if (ratio >= 0.9) return 'full-vram'
+  if (ratio >= 0.45) return 'hybrid-offload'
+  return 'memory-bound'
+}
+
+// Suggerimento: riduci il contesto o passa a memoria unificata se il TTFT supera la soglia di flow.`
+
+const hwAId = ref<string>(
+  typeof route.query.a === 'string' && basePresets.some(h => h.id === route.query.a)
+    ? route.query.a
+    : basePresets[0]?.id ?? ''
+)
+
+const hwBId = ref<string>(
+  typeof route.query.b === 'string' && basePresets.some(h => h.id === route.query.b)
+    ? route.query.b
+    : basePresets[2]?.id ?? basePresets[0]?.id ?? ''
+)
+
+const modelId = ref<string>(
+  typeof route.query.model === 'string' && modelPresets.some(m => m.id === route.query.model)
+    ? route.query.model
+    : modelPresets[0].id
+)
+
+const contextTokens = ref<number>(
+  typeof route.query.ctx === 'string' && !Number.isNaN(Number(route.query.ctx))
+    ? Math.min(128000, Math.max(1024, Number(route.query.ctx)))
+    : 16384
+)
+
+const promptTokens = ref<number>(512)
+
+const hwA = computed<CustomPresetRecord>(
+  () => hardwarePresets.value.find(h => h.id === hwAId.value) ?? hardwarePresets.value[0]
+)
+const hwB = computed<CustomPresetRecord>(
+  () => hardwarePresets.value.find(h => h.id === hwBId.value) ?? hardwarePresets.value[0]
+)
+const activeModel = computed(() => modelPresets.find(m => m.id === modelId.value) ?? modelPresets[0])
+
+const { estimateInference } = useInferenceMath()
+
+const estA = computed(() => estimateInference(hwA.value, activeModel.value, contextTokens.value, promptTokens.value))
+const estB = computed(() => estimateInference(hwB.value, activeModel.value, contextTokens.value, promptTokens.value))
+
+const streamerA = useTokenStreamer()
+const streamerB = useTokenStreamer()
+
+// Stato popup configurazione hardware
+const isRigModalOpen = ref(false)
+const modalLane = ref<'a' | 'b'>('a')
+const editingPreset = ref<CustomPresetRecord | null>(null)
+
+function openCreateModalFor(lane: 'a' | 'b') {
+  modalLane.value = lane
+  editingPreset.value = null
+  isRigModalOpen.value = true
+}
+
+function openEditModalFor(lane: 'a' | 'b') {
+  const current = lane === 'a' ? hwA.value : hwB.value
+  if (!current?.isCustom) return
+  modalLane.value = lane
+  editingPreset.value = current
+  isRigModalOpen.value = true
+}
+
+function onProfileCreated(profile: HardwareProfile, lane: 'a' | 'b') {
+  customPresets.value = loadCustomPresets()
+  const targetId = customPresets.value.some(p => p.id === profile.id) ? profile.id : customPresets.value[0]?.id ?? profile.id
+
+  if (lane === 'a') {
+    hwAId.value = targetId
+  } else {
+    hwBId.value = targetId
+  }
+}
+
+function runBoth() {
+  streamerA.start(samplePromptResponse, estA.value.tps, estA.value.ttftSeconds)
+  streamerB.start(samplePromptResponse, estB.value.tps, estB.value.ttftSeconds)
+}
+
+function stopBoth() {
+  streamerA.stop()
+  streamerB.stop()
+}
+
+onMounted(() => {
+  customPresets.value = loadCustomPresets()
+
+  if (typeof route.query.a === 'string' && hardwarePresets.value.some(h => h.id === route.query.a)) {
+    hwAId.value = route.query.a
+  }
+  if (typeof route.query.b === 'string' && hardwarePresets.value.some(h => h.id === route.query.b)) {
+    hwBId.value = route.query.b
+  }
+})
+
+watch([hwAId, hwBId, modelId, contextTokens], ([a, b, model, ctx]) => {
+  if (!a || !b) return
+  router.replace({
+    query: {
+      ...route.query,
+      a,
+      b,
+      model,
+      ctx: String(ctx)
+    }
+  })
+})
+
+const regimeLabel: Record<string, string> = {
+  'full-vram': 'Full VRAM',
+  'hybrid-offload': 'Hybrid Offload',
+  'unified': 'Unified Memory',
+  'cpu-only': 'CPU-Only'
+}
+</script>
+
+<template>
+  <div class="min-h-screen bg-slate-950 text-slate-100">
+    <!-- Top Control Bar -->
+    <header class="sticky top-0 z-20 border-b border-slate-800 bg-slate-900/80 backdrop-blur">
+      <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3">
+        <div>
+          <h1 class="text-lg font-semibold tracking-tight text-white">LLM DX Simulator</h1>
+          <p class="text-xs text-slate-400">Confronto A/B su banda, regimi di memoria, TTFT e TPS</p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-3">
+          <label class="flex items-center gap-2 text-xs text-slate-300">
+            <span>Modello</span>
+            <select
+              v-model="modelId"
+              class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
+            >
+              <option v-for="m in modelPresets" :key="m.id" :value="m.id">
+                {{ m.name }}
+              </option>
+            </select>
+          </label>
+
+          <label class="flex items-center gap-2 text-xs text-slate-300">
+            <span>Contesto</span>
+            <select
+              v-model.number="contextTokens"
+              class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
+            >
+              <option :value="4096">4K</option>
+              <option :value="16384">16K</option>
+              <option :value="32768">32K</option>
+              <option :value="65536">64K</option>
+              <option :value="128000">128K</option>
+            </select>
+          </label>
+
+          <button
+            type="button"
+            class="rounded-md bg-emerald-500 px-3.5 py-1.5 text-sm font-medium text-slate-950 transition hover:bg-emerald-400"
+            @click="runBoth"
+          >
+            Avvia A/B
+          </button>
+
+          <button
+            type="button"
+            class="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm text-slate-200 transition hover:bg-slate-700"
+            @click="stopBoth"
+          >
+            Stop
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Split Screen A/B -->
+    <main class="mx-auto grid max-w-7xl grid-cols-1 gap-4 p-4 lg:grid-cols-2">
+      <!-- Lane A -->
+      <section class="flex flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
+          <div class="flex items-center gap-2">
+            <span class="rounded bg-sky-500/20 px-2 py-0.5 text-xs font-semibold text-sky-300">LANE A</span>
+            <select
+              v-model="hwAId"
+              class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-sm text-white"
+            >
+              <option v-for="hw in hardwarePresets" :key="hw.id" :value="hw.id">
+                {{ hw.isCustom ? `★ ${hw.name}` : hw.name }}
+              </option>
+            </select>
+            <button
+              v-if="hwA?.isCustom"
+              type="button"
+              class="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-200 hover:border-sky-500 hover:text-white"
+              title="Modifica configurazione custom"
+              @click="openEditModalFor('a')"
+            >
+              ✎
+            </button>
+          </div>
+          <span
+            class="rounded-full px-2.5 py-0.5 text-xs font-medium"
+            :class="estA.fitsInMemory ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'"
+          >
+            {{ regimeLabel[estA.regime] }} · {{ estA.fitsInMemory ? 'OK' : 'OOM Risk' }}
+          </span>
+        </div>
+
+        <div class="grid grid-cols-4 gap-2 border-b border-slate-800 bg-slate-950/50 px-4 py-3 text-center">
+          <div>
+            <div class="text-[11px] text-slate-400">TPS</div>
+            <div class="text-base font-semibold text-white">{{ estA.tps }}</div>
+          </div>
+          <div>
+            <div class="text-[11px] text-slate-400">TTFT</div>
+            <div class="text-base font-semibold text-white">{{ estA.ttftSeconds }}s</div>
+          </div>
+          <div>
+            <div class="text-[11px] text-slate-400">BW Eff.</div>
+            <div class="text-base font-semibold text-white">{{ estA.effectiveBandwidthGBs }} GB/s</div>
+          </div>
+          <div>
+            <div class="text-[11px] text-slate-400">Load</div>
+            <div class="text-base font-semibold text-white">{{ estA.estimatedWatts }}W</div>
+          </div>
+        </div>
+
+        <pre class="min-h-[300px] flex-1 overflow-auto whitespace-pre-wrap p-4 font-mono text-xs leading-relaxed text-slate-200">{{ streamerA.output.value || 'Premi "Avvia A/B" per simulare lo streaming su Lane A...' }}</pre>
+
+        <div class="flex items-center justify-between border-t border-slate-800/80 bg-slate-950/30 px-4 py-2.5">
+          <span class="text-[11px] text-slate-400">Setup rapido o personalizzato</span>
+          <button
+            type="button"
+            class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700 bg-slate-800 text-sm font-semibold text-slate-200 hover:border-sky-500 hover:text-white"
+            title="Aggiungi o configura rig per Lane A"
+            @click="openCreateModalFor('a')"
+          >
+            +
+          </button>
+        </div>
+      </section>
+
+      <!-- Lane B -->
+      <section class="flex flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
+          <div class="flex items-center gap-2">
+            <span class="rounded bg-amber-500/20 px-2 py-0.5 text-xs font-semibold text-amber-300">LANE B</span>
+            <select
+              v-model="hwBId"
+              class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-sm text-white"
+            >
+              <option v-for="hw in hardwarePresets" :key="hw.id" :value="hw.id">
+                {{ hw.isCustom ? `★ ${hw.name}` : hw.name }}
+              </option>
+            </select>
+            <button
+              v-if="hwB?.isCustom"
+              type="button"
+              class="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-200 hover:border-amber-500 hover:text-white"
+              title="Modifica configurazione custom"
+              @click="openEditModalFor('b')"
+            >
+              ✎
+            </button>
+          </div>
+          <span
+            class="rounded-full px-2.5 py-0.5 text-xs font-medium"
+            :class="estB.fitsInMemory ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'"
+          >
+            {{ regimeLabel[estB.regime] }} · {{ estB.fitsInMemory ? 'OK' : 'OOM Risk' }}
+          </span>
+        </div>
+
+        <div class="grid grid-cols-4 gap-2 border-b border-slate-800 bg-slate-950/50 px-4 py-3 text-center">
+          <div>
+            <div class="text-[11px] text-slate-400">TPS</div>
+            <div class="text-base font-semibold text-white">{{ estB.tps }}</div>
+          </div>
+          <div>
+            <div class="text-[11px] text-slate-400">TTFT</div>
+            <div class="text-base font-semibold text-white">{{ estB.ttftSeconds }}s</div>
+          </div>
+          <div>
+            <div class="text-[11px] text-slate-400">BW Eff.</div>
+            <div class="text-base font-semibold text-white">{{ estB.effectiveBandwidthGBs }} GB/s</div>
+          </div>
+          <div>
+            <div class="text-[11px] text-slate-400">Load</div>
+            <div class="text-base font-semibold text-white">{{ estB.estimatedWatts }}W</div>
+          </div>
+        </div>
+
+        <pre class="min-h-[300px] flex-1 overflow-auto whitespace-pre-wrap p-4 font-mono text-xs leading-relaxed text-slate-200">{{ streamerB.output.value || 'Premi "Avvia A/B" per simulare lo streaming su Lane B...' }}</pre>
+
+        <div class="flex items-center justify-between border-t border-slate-800/80 bg-slate-950/30 px-4 py-2.5">
+          <span class="text-[11px] text-slate-400">Setup rapido o personalizzato</span>
+          <button
+            type="button"
+            class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700 bg-slate-800 text-sm font-semibold text-slate-200 hover:border-amber-500 hover:text-white"
+            title="Aggiungi o configura rig per Lane B"
+            @click="openCreateModalFor('b')"
+          >
+            +
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <RigSetupModal
+      :open="isRigModalOpen"
+      :lane="modalLane"
+      :initial-profile="editingPreset"
+      @close="isRigModalOpen = false"
+      @created="onProfileCreated"
+    />
+  </div>
+</template>
