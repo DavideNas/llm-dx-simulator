@@ -214,7 +214,6 @@ function applyCascadeConstraints(options?: { keepUserValues?: boolean }) {
   const keep = Boolean(options?.keepUserValues)
   const cpu = selectedCpuDoc.value
 
-  // 1. GPU principale compatibile
   const gpus = compatibleGpus.value
   if (gpus.length && (!selectedGpuId.value || !gpus.some(g => g.id === selectedGpuId.value))) {
     selectedGpuId.value = gpus[0].id
@@ -222,7 +221,6 @@ function applyCascadeConstraints(options?: { keepUserValues?: boolean }) {
     selectedGpuId.value = ''
   }
 
-  // 2. Dual GPU solo su PC con CPU non unified
   if (!dualGpuAllowed.value) {
     dualGpuEnabled.value = false
     selectedSecondaryGpuId.value = ''
@@ -234,7 +232,6 @@ function applyCascadeConstraints(options?: { keepUserValues?: boolean }) {
     selectedSecondaryGpuId.value = validSecondary?.id ?? ''
   }
 
-  // 3. Profilo RAM compatibile + frequenza/capacità più vicina se non compatibile
   const profiles = compatibleRamProfiles.value
   if (profiles.length) {
     const validProfile = profiles.find(p => p.id === selectedRamProfileId.value) ?? profiles[0]
@@ -470,7 +467,6 @@ function hydrateFromPreset(preset: CustomPresetRecord) {
     })
   selectedRamProfileId.value = matchedRam?.id ?? compatibleRamProfiles.value[0]?.id ?? ''
 
-  // Non bloccare VRAM e BW VRAM all'apertura: se l'utente cambia GPU devono ricalcolarsi.
   manualOverrides.value = {
     name: true,
     mode: false,
@@ -681,8 +677,9 @@ function buildRecord(targetId: string): CustomPresetRecord {
   )
 
   const profile = selectedRamProfile.value
+  const safeMt = sanitizeNumber(ramMtPerSec.value, 5600, 800)
   const resolvedLabel = profile
-    ? `${safeRamGb}GB ${profile.memoryType}-${ramMtPerSec.value}`
+    ? `${safeRamGb}GB ${profile.memoryType}-${safeMt}`
     : ramKitLabel.value
 
   const builtProfile = buildHardwareProfileFromRig(base, {
@@ -703,6 +700,12 @@ function buildRecord(targetId: string): CustomPresetRecord {
     mode: mode.value,
     dualGpu: builtProfile.dualGpu,
     isCustom: true,
+    components: {
+      cpu: selectedCpuDoc.value?.name || base.matchedCpu?.name,
+      gpu: gpu1?.name || base.matchedGpu?.name,
+      ramType: profile ? `${profile.memoryType}-${safeMt} MT/s` : resolvedLabel,
+      ramGb: safeRamGb
+    },
     draft: {
       rawInput: rigInput.value,
       category: activeCategory.value,
@@ -713,7 +716,7 @@ function buildRecord(targetId: string): CustomPresetRecord {
       ramProfileId: profile?.id,
       ramKitLabel: resolvedLabel,
       ramCapacityGb: safeRamGb,
-      ddr5MtPerSec: sanitizeNumber(ramMtPerSec.value, 5600, 800),
+      ddr5MtPerSec: safeMt,
       ramChannels: sanitizeNumber(ramChannels.value, 2, 1)
     }
   }
@@ -882,7 +885,6 @@ watch(
           </div>
         </div>
 
-        <!-- Switch orizzontale categorie -->
         <div class="mt-3 flex gap-1.5 overflow-x-auto pb-1">
           <button
             v-for="cat in RIG_CATEGORIES"
@@ -900,7 +902,6 @@ watch(
           </button>
         </div>
 
-        <!-- Nome univoco -->
         <div class="mt-3">
           <label class="block text-xs font-medium text-slate-300">
             Nome configurazione (univoco)
@@ -914,7 +915,6 @@ watch(
           </label>
         </div>
 
-        <!-- Banner conflitto nome -->
         <div
           v-if="conflictPreset"
           class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
@@ -960,9 +960,7 @@ watch(
           </div>
         </div>
 
-        <!-- Filtri a cascata: CPU, GPU (+ Dual GPU), RAM (Tipo/Freq + Taglio) -->
         <div class="mt-4 divide-y divide-slate-800 rounded-xl border border-slate-800 bg-slate-950/60 text-sm">
-          <!-- CPU -->
           <div class="grid grid-cols-[68px_26px_1fr_auto] items-center gap-2 px-3 py-2">
             <span class="text-xs font-semibold text-slate-400">CPU</span>
             <button type="button" class="text-slate-500 hover:text-rose-400" @click="selectedCpuId = ''; onSlotChange()">✕</button>
@@ -982,7 +980,6 @@ watch(
             </span>
           </div>
 
-          <!-- GPU -->
           <div class="grid grid-cols-[68px_26px_1fr_auto] items-center gap-2 px-3 py-2">
             <span class="text-xs font-semibold text-slate-400">GPU</span>
             <button type="button" class="text-slate-500 hover:text-rose-400" @click="selectedGpuId = ''; onSlotChange()">✕</button>
@@ -1001,7 +998,6 @@ watch(
             </span>
           </div>
 
-          <!-- Dual GPU (solo PC discreti) -->
           <div v-if="activeCategory === 'pc'" class="space-y-2 px-3 py-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <label class="flex items-center gap-2 text-xs font-medium text-slate-200">
@@ -1046,7 +1042,6 @@ watch(
             </div>
           </div>
 
-          <!-- RAM: Tipo/Frequenza + Quantità -->
           <div class="grid grid-cols-[68px_26px_1fr_auto] items-center gap-2 px-3 py-2">
             <span class="text-xs font-semibold text-slate-400">RAM</span>
             <button
@@ -1090,7 +1085,6 @@ watch(
           </div>
         </div>
 
-        <!-- Override tecnici collassabili -->
         <div class="mt-3">
           <button
             type="button"

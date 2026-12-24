@@ -1,4 +1,9 @@
-import type { DualGpuConfig, HardwareCategory, HardwareProfile } from '~/types/simulator'
+import type {
+  DualGpuConfig,
+  HardwareCategory,
+  HardwareComponentsMeta,
+  HardwareProfile
+} from '~/types/simulator'
 import { MIN_RAM_CAPACITY_GB } from '~/utils/hardwareDb'
 
 export const CUSTOM_PRESETS_KEY = 'llm-dx-custom-presets-v1'
@@ -89,6 +94,47 @@ function sanitizeWattsValue(value: unknown, fallback: number): number {
   return fallback
 }
 
+function cleanOptionalText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed ? trimmed : undefined
+}
+
+function normalizeComponents(
+  item: CustomPresetRecord,
+  safeRamGb: number
+): HardwareComponentsMeta | undefined {
+  const raw = item.components
+  const draft = item.draft
+
+  const cpu = cleanOptionalText(raw?.cpu)
+  const gpu = cleanOptionalText(raw?.gpu)
+  const ramType =
+    cleanOptionalText(raw?.ramType) ??
+    cleanOptionalText(draft?.ramKitLabel) ??
+    (typeof draft?.ddr5MtPerSec === 'number' && Number.isFinite(draft.ddr5MtPerSec)
+      ? `DDR5-${draft.ddr5MtPerSec} MT/s`
+      : undefined)
+
+  const rawRamGb =
+    typeof raw?.ramGb === 'number' && Number.isFinite(raw.ramGb) && raw.ramGb > 0
+      ? raw.ramGb
+      : typeof draft?.ramCapacityGb === 'number' &&
+          Number.isFinite(draft.ramCapacityGb) &&
+          draft.ramCapacityGb > 0
+        ? draft.ramCapacityGb
+        : safeRamGb
+
+  if (!cpu && !gpu && !ramType && !raw) return undefined
+
+  return {
+    cpu,
+    gpu,
+    ramType,
+    ramGb: rawRamGb
+  }
+}
+
 function normalizeRecord(item: CustomPresetRecord): CustomPresetRecord {
   const safeRamGb =
     typeof item.ramGb === 'number' && Number.isFinite(item.ramGb)
@@ -103,6 +149,7 @@ function normalizeRecord(item: CustomPresetRecord): CustomPresetRecord {
     typeof item.tdpWatts === 'number'
       ? sanitizeWattsValue(item.tdpWatts, safeEstimatedWatts)
       : item.tdpWatts
+  const normalizedComponents = normalizeComponents(item, safeRamGb)
 
   return {
     ...item,
@@ -111,6 +158,7 @@ function normalizeRecord(item: CustomPresetRecord): CustomPresetRecord {
     estimatedWatts: safeEstimatedWatts,
     tdpWatts: safeTdpWatts,
     dualGpu: normalizedDualGpu,
+    components: normalizedComponents,
     isCustom: true
   }
 }

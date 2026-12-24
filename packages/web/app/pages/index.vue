@@ -13,6 +13,10 @@ import {
   normalizePsuTier,
   type PsuTier
 } from '~/utils/psuPower'
+import {
+  getHardwareComponentLinks,
+  type PriceAggregator
+} from '~/utils/priceLinks'
 
 const route = useRoute()
 const router = useRouter()
@@ -55,6 +59,7 @@ export function planOffload(vramGb: number, weightGb: number) {
 // Suggerimento: riduci il contesto o passa a memoria unificata se il TTFT supera la soglia di flow.`
 
 const psuTier = ref<PsuTier>(normalizePsuTier(route.query.psu, 'gold'))
+const priceAggregator = ref<PriceAggregator>('idealo')
 
 const hwAId = ref<string>(
   typeof route.query.a === 'string' && basePresets.some(h => h.id === route.query.a)
@@ -115,6 +120,9 @@ const estB = computed(() => {
     psuTier.value
   )
 })
+
+const linksA = computed(() => getHardwareComponentLinks(hwA.value, priceAggregator.value))
+const linksB = computed(() => getHardwareComponentLinks(hwB.value, priceAggregator.value))
 
 function poolGbFor(hw: CustomPresetRecord | undefined): number {
   if (!hw) return 0
@@ -290,6 +298,18 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
             </select>
           </label>
 
+          <label class="flex items-center gap-2 text-xs text-slate-300">
+            <span>Prezzi</span>
+            <select
+              v-model="priceAggregator"
+              class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
+            >
+              <option value="idealo">idealo</option>
+              <option value="geizhals">Geizhals</option>
+              <option value="trovaprezzi">Trovaprezzi</option>
+            </select>
+          </label>
+
           <button
             type="button"
             class="rounded-md bg-emerald-500 px-3.5 py-1.5 text-sm font-medium text-slate-950 transition hover:bg-emerald-400"
@@ -397,6 +417,35 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
             +
           </button>
         </div>
+
+        <div class="border-t border-slate-800/80 bg-slate-950/50 px-4 py-2.5">
+          <div class="mb-1.5 flex items-center justify-between text-[11px] text-slate-400">
+            <span>Componenti principali (link esterni)</span>
+            <span class="text-[10px] text-slate-500">Prezzi variabili</span>
+          </div>
+          <ul class="space-y-1 text-xs">
+            <li
+              v-for="item in linksA"
+              :key="item.role"
+              class="flex items-center justify-between gap-2"
+            >
+              <span class="truncate text-slate-300">
+                <span class="mr-1.5 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
+                  {{ item.role }}
+                </span>
+                {{ item.label }}
+              </span>
+              <a
+                :href="item.url"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="shrink-0 text-[11px] text-sky-400 hover:underline"
+              >
+                Cerca →
+              </a>
+            </li>
+          </ul>
+        </div>
       </section>
 
       <!-- Lane B -->
@@ -484,6 +533,35 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
           >
             +
           </button>
+        </div>
+
+        <div class="border-t border-slate-800/80 bg-slate-950/50 px-4 py-2.5">
+          <div class="mb-1.5 flex items-center justify-between text-[11px] text-slate-400">
+            <span>Componenti principali (link esterni)</span>
+            <span class="text-[10px] text-slate-500">Prezzi variabili</span>
+          </div>
+          <ul class="space-y-1 text-xs">
+            <li
+              v-for="item in linksB"
+              :key="item.role"
+              class="flex items-center justify-between gap-2"
+            >
+              <span class="truncate text-slate-300">
+                <span class="mr-1.5 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
+                  {{ item.role }}
+                </span>
+                {{ item.label }}
+              </span>
+              <a
+                :href="item.url"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="shrink-0 text-[11px] text-amber-400 hover:underline"
+              >
+                Cerca →
+              </a>
+            </li>
+          </ul>
         </div>
       </section>
     </main>

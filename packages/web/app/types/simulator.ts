@@ -13,6 +13,13 @@ export interface DualGpuConfig {
   secondaryTdpWatts?: number
 }
 
+export interface HardwareComponentsMeta {
+  cpu?: string
+  gpu?: string
+  ramType?: string
+  ramGb?: number
+}
+
 export interface HardwareProfile {
   id: string
   name: string
@@ -24,7 +31,9 @@ export interface HardwareProfile {
   ramBandwidthGBs: number
   estimatedWatts: number
   dualGpu?: DualGpuConfig
+  components?: HardwareComponentsMeta
 }
+
 export interface ModelSpec {
   id: string
   name: string
