@@ -104,6 +104,7 @@ export function useInferenceMath() {
     let baseBandwidthGBs: number
     let regimeEfficiency: number
     let offloadPenalty: number
+    let offloadFraction = 0
 
     if (hardware.mode === 'unified') {
       regime = 'unified'
@@ -123,19 +124,28 @@ export function useInferenceMath() {
       offloadPenalty = 1
     } else {
       regime = 'hybrid-offload'
-      const gpuShare = vramRatio
-      const cpuShare = 1 - gpuShare
+      const offloadGb = Math.max(0, requiredMemoryGb - vramCapacity)
+      offloadFraction = clamp(offloadGb / Math.max(requiredMemoryGb, 0.1), 0, 1)
+      const gpuFraction = 1 - offloadFraction
+
       const dualGpuShareBoost = isDualGpuDiscrete ? 1.08 : 1
-      baseBandwidthGBs =
-        gpuShare * vramBandwidthGBs * dualGpuShareBoost + cpuShare * ramBandwidthGBs
-      regimeEfficiency = 0.62
+      const safeGpuBw = Math.max(1, vramBandwidthGBs * dualGpuShareBoost)
+      const safeRamBw = Math.max(1, ramBandwidthGBs)
+
+      // Contesa PCIe / serializzazione quando parte dei pesi o del KV cache finisce su RAM.
+      const pcieContention = 1.15 + offloadFraction * 0.25
+      const componentTime =
+        gpuFraction / safeGpuBw + (offloadFraction * pcieContention) / safeRamBw
+
+      // Banda equivalente a componenti (inverso del tempo per GB letto).
+      baseBandwidthGBs = componentTime > 0 ? 1 / componentTime : safeRamBw
+      regimeEfficiency = 0.76
 
       if (fitsInMemory) {
-        offloadPenalty = clamp(0.74 - cpuShare * 0.24, 0.45, 0.78)
+        offloadPenalty = clamp(0.88 - offloadFraction * 0.22, 0.62, 0.9)
       } else {
-        // Transizione graduale sotto soglia pool per evitare il crollo secco a 0.25.
-        const baseHybridFactor = clamp(0.72 - cpuShare * 0.22, 0.42, 0.74)
-        offloadPenalty = clamp(baseHybridFactor * (0.45 + poolRatio * 0.55), 0.28, 0.72)
+        const baseHybridFactor = clamp(0.84 - offloadFraction * 0.2, 0.58, 0.86)
+        offloadPenalty = clamp(baseHybridFactor * (0.5 + poolRatio * 0.5), 0.32, 0.82)
       }
     }
 
@@ -169,6 +179,8 @@ export function useInferenceMath() {
 
     const dualPrefillFactor = isDualGpuDiscrete ? 0.9 : 1
     const attentionOverhead = 1 + Math.pow(contextPressure, 1.4) * 1.35
+    const hybridPrefillPenalty =
+      regime === 'hybrid-offload' ? 1 + offloadFraction * 0.45 : 1
 
     const overflowSeverity = fitsInMemory ? 0 : clamp(1 - poolRatio, 0, 0.75)
     const memoryThrashMultiplier = fitsInMemory
@@ -182,7 +194,12 @@ export function useInferenceMath() {
     const ttftSeconds = Number(
       Math.max(
         0.08,
-        ((safePrompt * prefillFactor * dualPrefillFactor * modelScale * attentionOverhead) /
+        ((safePrompt *
+          prefillFactor *
+          dualPrefillFactor *
+          modelScale *
+          attentionOverhead *
+          hybridPrefillPenalty) /
           safeMatch) *
           memoryThrashMultiplier
       ).toFixed(2)
