@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { useInferenceMath } from '~/composables/useInferenceMath'
+import { useTokenStreamer } from '~/composables/useTokenStreamer'
+import RigSetupModal from '~/components/RigSetupModal.vue'
+
 import hardwarePresetsJson from '~/data/hardwarePresets.json'
 import type { HardwareProfile, ModelSpec } from '~/types/simulator'
 import { loadCustomPresets, type CustomPresetRecord } from '~/utils/customPresets'
@@ -9,10 +13,21 @@ const router = useRouter()
 const basePresets = hardwarePresetsJson as HardwareProfile[]
 const customPresets = ref<CustomPresetRecord[]>([])
 
-const hardwarePresets = computed<CustomPresetRecord[]>(() => [
-  ...customPresets.value,
-  ...basePresets
-])
+const fallbackHardware: CustomPresetRecord = {
+  id: 'fallback-rig',
+  name: 'Fallback Rig',
+  mode: 'dedicated',
+  vramGb: 16,
+  vramBandwidthGBs: 448,
+  ramGb: 32,
+  ramBandwidthGBs: 89.6,
+  estimatedWatts: 250
+}
+
+const hardwarePresets = computed<CustomPresetRecord[]>(() => {
+  const combined = [...customPresets.value, ...basePresets]
+  return combined.length ? combined : [fallbackHardware]
+})
 
 const modelPresets: ModelSpec[] = [
   {
@@ -45,6 +60,13 @@ const modelPresets: ModelSpec[] = [
   }
 ]
 
+const regimeLabel: Record<string, string> = {
+  'full-vram': 'Full VRAM',
+  'hybrid-offload': 'Hybrid Offload',
+  'unified': 'Unified Memory',
+  'cpu-only': 'CPU-Only'
+}
+
 const samplePromptResponse = `// Analisi DX — Split-Screen Inference Check
 export function planOffload(vramGb: number, weightGb: number) {
   const ratio = Math.min(1, vramGb / Math.max(weightGb, 1))
@@ -58,13 +80,13 @@ export function planOffload(vramGb: number, weightGb: number) {
 const hwAId = ref<string>(
   typeof route.query.a === 'string' && basePresets.some(h => h.id === route.query.a)
     ? route.query.a
-    : basePresets[0]?.id ?? ''
+    : basePresets[0]?.id ?? fallbackHardware.id
 )
 
 const hwBId = ref<string>(
   typeof route.query.b === 'string' && basePresets.some(h => h.id === route.query.b)
     ? route.query.b
-    : basePresets[2]?.id ?? basePresets[0]?.id ?? ''
+    : basePresets[2]?.id ?? basePresets[0]?.id ?? fallbackHardware.id
 )
 
 const modelId = ref<string>(
@@ -82,20 +104,38 @@ const contextTokens = ref<number>(
 const promptTokens = ref<number>(512)
 
 const hwA = computed<CustomPresetRecord>(
-  () => hardwarePresets.value.find(h => h.id === hwAId.value) ?? hardwarePresets.value[0]
+  () => hardwarePresets.value.find(h => h.id === hwAId.value) ?? hardwarePresets.value[0] ?? fallbackHardware
 )
 const hwB = computed<CustomPresetRecord>(
-  () => hardwarePresets.value.find(h => h.id === hwBId.value) ?? hardwarePresets.value[0]
+  () => hardwarePresets.value.find(h => h.id === hwBId.value) ?? hardwarePresets.value[0] ?? fallbackHardware
 )
 const activeModel = computed(() => modelPresets.find(m => m.id === modelId.value) ?? modelPresets[0])
 
 const { estimateInference } = useInferenceMath()
 
-const estA = computed(() => estimateInference(hwA.value, activeModel.value, contextTokens.value, promptTokens.value))
-const estB = computed(() => estimateInference(hwB.value, activeModel.value, contextTokens.value, promptTokens.value))
+const estA = computed(() => {
+  if (!hwA.value || !activeModel.value) return null
+  return estimateInference(hwA.value, activeModel.value, contextTokens.value, promptTokens.value)
+})
 
-const streamerA = useTokenStreamer()
-const streamerB = useTokenStreamer()
+const estB = computed(() => {
+  if (!hwB.value || !activeModel.value) return null
+  return estimateInference(hwB.value, activeModel.value, contextTokens.value, promptTokens.value)
+})
+
+function createFallbackStreamer() {
+  return {
+    output: ref(''),
+    start: (_text: string, _tps: number, _ttft: number) => {},
+    stop: () => {}
+  }
+}
+
+const rawStreamerA = typeof useTokenStreamer === 'function' ? useTokenStreamer() : null
+const rawStreamerB = typeof useTokenStreamer === 'function' ? useTokenStreamer() : null
+
+const streamerA = rawStreamerA ?? createFallbackStreamer()
+const streamerB = rawStreamerB ?? createFallbackStreamer()
 
 // Stato popup configurazione hardware
 const isRigModalOpen = ref(false)
@@ -118,7 +158,9 @@ function openEditModalFor(lane: 'a' | 'b') {
 
 function onProfileCreated(profile: HardwareProfile, lane: 'a' | 'b') {
   customPresets.value = loadCustomPresets()
-  const targetId = customPresets.value.some(p => p.id === profile.id) ? profile.id : customPresets.value[0]?.id ?? profile.id
+  const targetId = customPresets.value.some(p => p.id === profile.id)
+    ? profile.id
+    : customPresets.value[0]?.id ?? profile.id
 
   if (lane === 'a') {
     hwAId.value = targetId
@@ -128,24 +170,34 @@ function onProfileCreated(profile: HardwareProfile, lane: 'a' | 'b') {
 }
 
 function runBoth() {
-  streamerA.start(samplePromptResponse, estA.value.tps, estA.value.ttftSeconds)
-  streamerB.start(samplePromptResponse, estB.value.tps, estB.value.ttftSeconds)
+  if (estA.value) {
+    streamerA.start?.(samplePromptResponse, estA.value.tps, estA.value.ttftSeconds)
+  }
+  if (estB.value) {
+    streamerB.start?.(samplePromptResponse, estB.value.tps, estB.value.ttftSeconds)
+  }
 }
 
 function stopBoth() {
-  streamerA.stop()
-  streamerB.stop()
+  streamerA.stop?.()
+  streamerB.stop?.()
+}
+
+function syncLaneIdsFromQuery() {
+  const queryA = typeof route.query.a === 'string' ? route.query.a : ''
+  const queryB = typeof route.query.b === 'string' ? route.query.b : ''
+
+  if (queryA && hardwarePresets.value.some(h => h.id === queryA)) {
+    hwAId.value = queryA
+  }
+  if (queryB && hardwarePresets.value.some(h => h.id === queryB)) {
+    hwBId.value = queryB
+  }
 }
 
 onMounted(() => {
   customPresets.value = loadCustomPresets()
-
-  if (typeof route.query.a === 'string' && hardwarePresets.value.some(h => h.id === route.query.a)) {
-    hwAId.value = route.query.a
-  }
-  if (typeof route.query.b === 'string' && hardwarePresets.value.some(h => h.id === route.query.b)) {
-    hwBId.value = route.query.b
-  }
+  syncLaneIdsFromQuery()
 })
 
 watch([hwAId, hwBId, modelId, contextTokens], ([a, b, model, ctx]) => {
@@ -160,13 +212,6 @@ watch([hwAId, hwBId, modelId, contextTokens], ([a, b, model, ctx]) => {
     }
   })
 })
-
-const regimeLabel: Record<string, string> = {
-  'full-vram': 'Full VRAM',
-  'hybrid-offload': 'Hybrid Offload',
-  'unified': 'Unified Memory',
-  'cpu-only': 'CPU-Only'
-}
 </script>
 
 <template>
@@ -230,7 +275,7 @@ const regimeLabel: Record<string, string> = {
       <!-- Lane A -->
       <section class="flex flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
             <span class="rounded bg-sky-500/20 px-2 py-0.5 text-xs font-semibold text-sky-300">LANE A</span>
             <select
               v-model="hwAId"
@@ -240,6 +285,18 @@ const regimeLabel: Record<string, string> = {
                 {{ hw.isCustom ? `★ ${hw.name}` : hw.name }}
               </option>
             </select>
+            <span
+              v-if="hwA?.category"
+              class="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-300"
+            >
+              {{ hwA.category }}
+            </span>
+            <span
+              v-if="hwA?.dualGpu?.enabled"
+              class="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300"
+            >
+              2x GPU
+            </span>
             <button
               v-if="hwA?.isCustom"
               type="button"
@@ -252,32 +309,32 @@ const regimeLabel: Record<string, string> = {
           </div>
           <span
             class="rounded-full px-2.5 py-0.5 text-xs font-medium"
-            :class="estA.fitsInMemory ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'"
+            :class="estA?.fitsInMemory ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'"
           >
-            {{ regimeLabel[estA.regime] }} · {{ estA.fitsInMemory ? 'OK' : 'OOM Risk' }}
+            {{ regimeLabel?.[estA?.regime ?? 'full-vram'] ?? estA?.regime ?? 'Full VRAM' }} · {{ estA?.fitsInMemory ? 'OK' : 'OOM Risk' }}
           </span>
         </div>
 
         <div class="grid grid-cols-4 gap-2 border-b border-slate-800 bg-slate-950/50 px-4 py-3 text-center">
           <div>
             <div class="text-[11px] text-slate-400">TPS</div>
-            <div class="text-base font-semibold text-white">{{ estA.tps }}</div>
+            <div class="text-base font-semibold text-white">{{ estA?.tps ?? '—' }}</div>
           </div>
           <div>
             <div class="text-[11px] text-slate-400">TTFT</div>
-            <div class="text-base font-semibold text-white">{{ estA.ttftSeconds }}s</div>
+            <div class="text-base font-semibold text-white">{{ estA?.ttftSeconds ?? '—' }}s</div>
           </div>
           <div>
             <div class="text-[11px] text-slate-400">BW Eff.</div>
-            <div class="text-base font-semibold text-white">{{ estA.effectiveBandwidthGBs }} GB/s</div>
+            <div class="text-base font-semibold text-white">{{ estA?.effectiveBandwidthGBs ?? '—' }} GB/s</div>
           </div>
           <div>
             <div class="text-[11px] text-slate-400">Load</div>
-            <div class="text-base font-semibold text-white">{{ estA.estimatedWatts }}W</div>
+            <div class="text-base font-semibold text-white">{{ estA?.estimatedWatts ?? '—' }}W</div>
           </div>
         </div>
 
-        <pre class="min-h-[300px] flex-1 overflow-auto whitespace-pre-wrap p-4 font-mono text-xs leading-relaxed text-slate-200">{{ streamerA.output.value || 'Premi "Avvia A/B" per simulare lo streaming su Lane A...' }}</pre>
+        <pre class="min-h-[300px] flex-1 overflow-auto whitespace-pre-wrap p-4 font-mono text-xs leading-relaxed text-slate-200">{{ streamerA?.output?.value || 'Premi "Avvia A/B" per simulare lo streaming su Lane A...' }}</pre>
 
         <div class="flex items-center justify-between border-t border-slate-800/80 bg-slate-950/30 px-4 py-2.5">
           <span class="text-[11px] text-slate-400">Setup rapido o personalizzato</span>
@@ -295,7 +352,7 @@ const regimeLabel: Record<string, string> = {
       <!-- Lane B -->
       <section class="flex flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
             <span class="rounded bg-amber-500/20 px-2 py-0.5 text-xs font-semibold text-amber-300">LANE B</span>
             <select
               v-model="hwBId"
@@ -305,6 +362,18 @@ const regimeLabel: Record<string, string> = {
                 {{ hw.isCustom ? `★ ${hw.name}` : hw.name }}
               </option>
             </select>
+            <span
+              v-if="hwB?.category"
+              class="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-300"
+            >
+              {{ hwB.category }}
+            </span>
+            <span
+              v-if="hwB?.dualGpu?.enabled"
+              class="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300"
+            >
+              2x GPU
+            </span>
             <button
               v-if="hwB?.isCustom"
               type="button"
@@ -317,32 +386,32 @@ const regimeLabel: Record<string, string> = {
           </div>
           <span
             class="rounded-full px-2.5 py-0.5 text-xs font-medium"
-            :class="estB.fitsInMemory ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'"
+            :class="estB?.fitsInMemory ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'"
           >
-            {{ regimeLabel[estB.regime] }} · {{ estB.fitsInMemory ? 'OK' : 'OOM Risk' }}
+            {{ regimeLabel?.[estB?.regime ?? 'full-vram'] ?? estB?.regime ?? 'Full VRAM' }} · {{ estB?.fitsInMemory ? 'OK' : 'OOM Risk' }}
           </span>
         </div>
 
         <div class="grid grid-cols-4 gap-2 border-b border-slate-800 bg-slate-950/50 px-4 py-3 text-center">
           <div>
             <div class="text-[11px] text-slate-400">TPS</div>
-            <div class="text-base font-semibold text-white">{{ estB.tps }}</div>
+            <div class="text-base font-semibold text-white">{{ estB?.tps ?? '—' }}</div>
           </div>
           <div>
             <div class="text-[11px] text-slate-400">TTFT</div>
-            <div class="text-base font-semibold text-white">{{ estB.ttftSeconds }}s</div>
+            <div class="text-base font-semibold text-white">{{ estB?.ttftSeconds ?? '—' }}s</div>
           </div>
           <div>
             <div class="text-[11px] text-slate-400">BW Eff.</div>
-            <div class="text-base font-semibold text-white">{{ estB.effectiveBandwidthGBs }} GB/s</div>
+            <div class="text-base font-semibold text-white">{{ estB?.effectiveBandwidthGBs ?? '—' }} GB/s</div>
           </div>
           <div>
             <div class="text-[11px] text-slate-400">Load</div>
-            <div class="text-base font-semibold text-white">{{ estB.estimatedWatts }}W</div>
+            <div class="text-base font-semibold text-white">{{ estB?.estimatedWatts ?? '—' }}W</div>
           </div>
         </div>
 
-        <pre class="min-h-[300px] flex-1 overflow-auto whitespace-pre-wrap p-4 font-mono text-xs leading-relaxed text-slate-200">{{ streamerB.output.value || 'Premi "Avvia A/B" per simulare lo streaming su Lane B...' }}</pre>
+        <pre class="min-h-[300px] flex-1 overflow-auto whitespace-pre-wrap p-4 font-mono text-xs leading-relaxed text-slate-200">{{ streamerB?.output?.value || 'Premi "Avvia A/B" per simulare lo streaming su Lane B...' }}</pre>
 
         <div class="flex items-center justify-between border-t border-slate-800/80 bg-slate-950/30 px-4 py-2.5">
           <span class="text-[11px] text-slate-400">Setup rapido o personalizzato</span>

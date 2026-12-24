@@ -1,4 +1,5 @@
 import type { HardwareProfile } from '~/types/simulator'
+import { MIN_RAM_CAPACITY_GB, type GpuDoc } from '~/utils/hardwareDb'
 import type { ParsedRigResult } from '~/utils/rigResolver'
 
 export interface DerivedTelemetry {
@@ -33,7 +34,9 @@ export function deriveTelemetryFromRig(
   options?: {
     ramChannels?: number
     ddr5MtPerSec?: number
+    ramCapacityGb?: number
     manualMode?: HardwareProfile['mode']
+    secondaryGpu?: GpuDoc | null
   }
 ): DerivedTelemetry {
   const notes: string[] = []
@@ -43,12 +46,22 @@ export function deriveTelemetryFromRig(
 
   const isUnified =
     cpu?.topology === 'unified' ||
-    ram?.topology === 'unified' ||
-    gpu?.memoryType === 'UNIFIED'
+    Boolean(ram?.unified) ||
+    gpu?.memoryType === 'UNIFIED' ||
+    Boolean(gpu?.unified)
+
+  const secondaryGpu =
+    !isUnified && options?.secondaryGpu !== undefined
+      ? options.secondaryGpu
+      : !isUnified
+        ? parsed.matchedSecondaryGpu
+        : undefined
 
   // 1. VRAM & Bandwidth VRAM
-  const rawVramGb = gpu?.vramGb ?? parsed.gpuVramGb ?? 0
-  const vramGb = Math.max(0, toFiniteNumber(rawVramGb, 0))
+  const baseVramGb = gpu?.vramGb ?? parsed.gpuVramGb ?? 0
+  const extraVramGb = secondaryGpu ? toFiniteNumber(secondaryGpu.vramGb, 0) : 0
+  const vramGb = Math.max(0, toFiniteNumber(baseVramGb, 0) + extraVramGb)
+
   const vramSource: DerivedTelemetry['sources']['vram'] = gpu
     ? 'db'
     : parsed.gpuVramGb
@@ -65,23 +78,29 @@ export function deriveTelemetryFromRig(
       : 'fallback'
 
   // 2. RAM di sistema & Banda RAM
-  const ramGb = Math.max(1, toFiniteNumber(ram?.capacityGb ?? parsed.ramGb, 32))
+  const candidateRamGb =
+    options?.ramCapacityGb ?? parsed.ramGb ?? ram?.defaultCapacityGb ?? 32
+  const ramGb = Math.max(MIN_RAM_CAPACITY_GB, toFiniteNumber(candidateRamGb, 32))
+
   const ramSource: DerivedTelemetry['sources']['ram'] = ram
     ? 'db'
     : parsed.ramGb
       ? 'text'
       : 'fallback'
 
-  const dbChannels = toFiniteNumber(ram?.channels ?? cpu?.channelsMax, isUnified ? 8 : 2)
+  const dbChannels = toFiniteNumber(cpu?.channelsMax, isUnified ? 8 : 2)
   const optChannels = toFiniteNumber(options?.ramChannels, dbChannels)
   const channels = Math.max(1, Math.min(dbChannels, optChannels))
-  const mtPerSec = Math.max(800, toFiniteNumber(ram?.mtPerSec ?? options?.ddr5MtPerSec, 5600))
+  const mtPerSec = Math.max(
+    800,
+    toFiniteNumber(options?.ddr5MtPerSec ?? ram?.defaultMtPerSec, 5600)
+  )
 
-  const hasDbRamBw = typeof ram?.bandwidthGBs === 'number' && Number.isFinite(ram.bandwidthGBs) && ram.bandwidthGBs > 0
-  const ramBandwidthGBs = hasDbRamBw
-    ? Number(ram.bandwidthGBs.toFixed(1))
-    : Number(((mtPerSec * 8 * channels) / 1000).toFixed(1))
-  const ramBwSource: DerivedTelemetry['sources']['ramBw'] = hasDbRamBw ? 'db' : 'estimated'
+  const hasExplicitRamParams =
+    typeof options?.ddr5MtPerSec === 'number' || typeof options?.ramChannels === 'number'
+  const ramBandwidthGBs = Number(((mtPerSec * 8 * channels) / 1000).toFixed(1))
+  const ramBwSource: DerivedTelemetry['sources']['ramBw'] =
+    ram && !hasExplicitRamParams ? 'db' : 'estimated'
 
   // 3. Modalità memoria
   const mode: HardwareProfile['mode'] =
@@ -104,9 +123,13 @@ export function deriveTelemetryFromRig(
     typeof cpu?.tdpWatts === 'number' && Number.isFinite(cpu.tdpWatts) && cpu.tdpWatts > 0
 
   const gpuWatts = hasDbGpuWatts ? gpu.tdpWatts : gpuFallbackWatts
+  const secondaryGpuWatts =
+    secondaryGpu && typeof secondaryGpu.tdpWatts === 'number' && Number.isFinite(secondaryGpu.tdpWatts)
+      ? Math.max(0, secondaryGpu.tdpWatts)
+      : 0
   const cpuWatts = hasDbCpuWatts ? cpu.tdpWatts : cpuFallbackWatts
 
-  const estimatedWatts = Math.max(1, Math.round(gpuWatts + cpuWatts))
+  const estimatedWatts = Math.max(1, Math.round(gpuWatts + secondaryGpuWatts + cpuWatts))
 
   const wattsSource: DerivedTelemetry['sources']['watts'] = isUnified
     ? hasDbCpuWatts
@@ -131,21 +154,18 @@ export function deriveTelemetryFromRig(
   }
   if (ram) {
     notes.push(
-      `RAM da DB: ${ram.name} (${ram.topology}, ${ramBandwidthGBs} GB/s).`
+      `RAM da DB: ${ram.name} (${ram.unified ? 'unified' : 'discrete'}, ${ramBandwidthGBs} GB/s).`
     )
   } else if (!cpu) {
     notes.push(`CPU non nel DB: stima host ${cpuWatts}W (${channels}ch ${mtPerSec} MT/s).`)
   }
-  if (parsed.matchedStorage) {
-    notes.push(
-      `Storage rilevato: ${parsed.matchedStorage.name} (~${parsed.matchedStorage.seqReadGBs} GB/s).`
-    )
-  }
 
-  const label =
+  const baseLabel =
     gpu && cpu
       ? `${gpu.name} + ${cpu.name}`
       : cpu?.name || gpu?.name || parsed.gpuQuery || parsed.raw.slice(0, 48) || 'Custom Rig'
+
+  const label = secondaryGpu ? `2x ${baseLabel}` : baseLabel
 
   return {
     name: label,

@@ -1,5 +1,8 @@
-import type { HardwareProfile } from '~/types/simulator'
+import type { DualGpuConfig, HardwareCategory, HardwareProfile } from '~/types/simulator'
 import {
+  GPU_DOCS,
+  MIN_RAM_CAPACITY_GB,
+  canEnableDualGpu,
   findCpuDoc,
   findGpuDoc,
   findRamDoc,
@@ -7,19 +10,23 @@ import {
   type CpuDoc,
   type GpuDoc,
   type RamDoc,
+  type RigCategory,
   type StorageDoc
 } from '~/utils/hardwareDb'
 
 export interface ParsedRigResult {
   raw: string
+  category: RigCategory
   cpuQuery?: string
   gpuQuery?: string
+  secondaryGpuQuery?: string
   ramGb?: number
   gpuVramGb?: number
   storageGb?: number
   isLaptop: boolean
   matchedCpu?: CpuDoc
   matchedGpu?: GpuDoc
+  matchedSecondaryGpu?: GpuDoc
   matchedRam?: RamDoc
   matchedStorage?: StorageDoc
   confidence: {
@@ -39,15 +46,28 @@ function extractGpuVramGb(text: string): number | undefined {
 
 function extractSystemRamGb(text: string, gpuVramGb?: number): number | undefined {
   const ramLabeledMatch = text.match(
-    /\b(8|12|16|24|32|48|64|96|128|192|256|512)\s?GB\b(?=\s*(?:di\s+)?(?:memoria|ram|ddr\d|lpddr|unified))/i
+    /\b(16|24|32|48|64|96|128|192|256|512)\s?GB\b(?=\s*(?:di\s+)?(?:memoria|ram|ddr\d|lpddr|unified))/i
   )
   if (ramLabeledMatch) return Number(ramLabeledMatch[1])
 
-  const allGbMatches = [...text.matchAll(/\b(8|12|16|24|32|48|64|96|128|192|256|512)\s?GB\b/gi)]
+  const allGbMatches = [...text.matchAll(/\b(16|24|32|48|64|96|128|192|256|512)\s?GB\b/gi)]
     .map(m => Number(m[1]))
     .filter(gb => gb !== gpuVramGb)
 
   return allGbMatches[0]
+}
+
+function inferCategory(cleaned: string, matchedCpu?: CpuDoc): RigCategory {
+  if (/\bmacbook\b/i.test(cleaned)) return 'macbook'
+  if (/\b(mac\s+(studio|mini|pro)|imac)\b/i.test(cleaned)) return 'mac'
+  if (/\b(mini\s*pc|minisforum|beelink|dgx\s+spark|gb10)\b/i.test(cleaned)) return 'mini'
+  if (/\b(laptop|notebook|p16|proart|zephyrus|thinkpad|rog)\b/i.test(cleaned)) return 'laptop'
+
+  if (matchedCpu?.categories?.length) {
+    if (matchedCpu.categories.includes('pc')) return 'pc'
+    return matchedCpu.categories[0]
+  }
+  return 'pc'
 }
 
 export function parseAndResolveRig(input: string): ParsedRigResult {
@@ -55,21 +75,22 @@ export function parseAndResolveRig(input: string): ParsedRigResult {
   const lower = cleaned.toLowerCase()
   const warnings: string[] = []
 
-  const isLaptop = /\b(laptop|notebook|p16|proart|zephyrus|macbook|thinkpad|rog)\b/i.test(cleaned)
   const isUnifiedText = /\b(unified\s+memory|memoria\s+unificata|gb10|dgx\s+spark)\b/i.test(cleaned)
 
   const cpuMatch = cleaned.match(
-    /\b((?:AMD\s+)?Ryzen(?:\s+AI)?\s+[0-9A-Z\s-]+?)(?=\s*,|\s+\d{1,3}\s?GB|\s+(?:GeForce|Radeon|RTX|Arc|Apple)\b|$)/i
+    /\b((?:AMD\s+)?Ryzen(?:\s+AI)?\s+[0-9A-Z\s-]+?|Apple\s+M[1-5](?:\s+(?:Pro|Max|Ultra))?|Intel\s+Core(?:\s+Ultra)?\s+(?:i[3579]-)?[0-9A-Z-]+|Threadripper\s+[0-9A-Z-]+|NVIDIA\s+GB10(?:\s+Superchip)?)(?=\s*,|\s+\d{1,3}\s?GB|\s+(?:GeForce|Radeon|RTX|Arc|Apple)\b|$)/i
   )
   const gpuMatch = cleaned.match(
-    /\b((?:NVIDIA\s+)?(?:GeForce\s+)?RTX\s+[0-9]{3,4}(?:\s+Ti)?(?:\s+SUPER)?|NVIDIA\s+GB10(?:\s+Superchip)?|Apple\s+M[1-9](?:\s+(?:Pro|Max|Ultra))?|RX\s+[0-9]{4}(?:\s+XT)?)/i
+    /\b((?:NVIDIA\s+)?(?:GeForce\s+)?RTX\s+[0-9]{3,4}(?:\s+Ti)?(?:\s+SUPER)?|NVIDIA\s+GB10(?:\s+Superchip)?|Apple\s+M[1-5](?:\s+(?:Pro|Max|Ultra))?|RX\s+[0-9]{4}(?:\s+XT)?)/i
   )
+  const dualGpuMatch = /\b(dual\s+gpu|2x\s+(?:rtx|rx)|sli|nvlink)\b/i.test(cleaned)
   const storageMatch = cleaned.match(/\b(256|512)\s?GB\b|\b([1248])\s?TB\b/i)
 
   const cpuQuery = cpuMatch?.[1]?.trim()
   const gpuQuery = gpuMatch?.[1]?.trim()
   const gpuVramGb = extractGpuVramGb(cleaned)
-  const ramGb = extractSystemRamGb(cleaned, gpuVramGb)
+  const rawRamGb = extractSystemRamGb(cleaned, gpuVramGb)
+  const ramGb = rawRamGb ? Math.max(MIN_RAM_CAPACITY_GB, rawRamGb) : undefined
   const storageGb = storageMatch
     ? storageMatch[2]
       ? Number(storageMatch[2]) * 1024
@@ -77,7 +98,16 @@ export function parseAndResolveRig(input: string): ParsedRigResult {
     : undefined
 
   const matchedCpu = findCpuDoc(cpuQuery || cleaned) ?? undefined
+  const category = inferCategory(cleaned, matchedCpu)
+  const isLaptop = category === 'laptop' || category === 'macbook' || Boolean(matchedCpu?.isLaptop)
+
   const matchedGpu = findGpuDoc(gpuQuery || cleaned, gpuVramGb) ?? undefined
+  const canDual = canEnableDualGpu(matchedCpu, category)
+  const matchedSecondaryGpu =
+    dualGpuMatch && canDual && matchedGpu
+      ? GPU_DOCS.find(g => g.id === matchedGpu.id) ?? matchedGpu
+      : undefined
+
   const ramTopology = matchedCpu?.topology ?? (isUnifiedText ? 'unified' : undefined)
   const matchedRam =
     findRamDoc(cleaned, {
@@ -92,6 +122,9 @@ export function parseAndResolveRig(input: string): ParsedRigResult {
   if (gpuQuery && !matchedGpu) {
     warnings.push(`GPU "${gpuQuery}" non trovata nel DB: seleziona o inserisci VRAM/BW manualmente.`)
   }
+  if (dualGpuMatch && !canDual) {
+    warnings.push('Dual GPU non supportata per questa categoria o topologia CPU.')
+  }
   if (!matchedCpu) {
     warnings.push('CPU non rilevata o assente nel DB: verrà usata una stima host modificabile.')
   }
@@ -101,14 +134,17 @@ export function parseAndResolveRig(input: string): ParsedRigResult {
 
   return {
     raw: cleaned,
+    category,
     cpuQuery,
     gpuQuery,
+    secondaryGpuQuery: matchedSecondaryGpu?.name,
     ramGb,
     gpuVramGb,
     storageGb,
     isLaptop,
     matchedCpu,
     matchedGpu,
+    matchedSecondaryGpu,
     matchedRam,
     matchedStorage,
     confidence: {
@@ -128,24 +164,42 @@ export function buildHardwareProfileFromRig(
     ramGb: number
     ramBandwidthGBs: number
     tdpWatts: number
+    category?: HardwareCategory
+    secondaryGpu?: GpuDoc
   }
 ): HardwareProfile {
   const id = `custom-${Date.now()}`
   const gpuLabel = parsed.matchedGpu?.name ?? parsed.gpuQuery
   const cpuLabel = parsed.matchedCpu?.name ?? parsed.cpuQuery
 
-  const label = gpuLabel && cpuLabel
+  const secondary = overrides.secondaryGpu ?? parsed.matchedSecondaryGpu
+  const dualGpu: DualGpuConfig | undefined = secondary
+    ? {
+        enabled: true,
+        secondaryGpuId: secondary.id,
+        secondaryGpuName: secondary.name,
+        secondaryVramGb: secondary.vramGb,
+        secondaryBandwidthGBs: secondary.bandwidthGBs,
+        secondaryTdpWatts: secondary.tdpWatts
+      }
+    : undefined
+
+  const baseLabel = gpuLabel && cpuLabel
     ? `${gpuLabel} + ${cpuLabel}`
     : gpuLabel || parsed.raw.slice(0, 48) || 'Custom Rig'
 
+  const label = dualGpu?.enabled ? `2x ${baseLabel}` : baseLabel
+
   const isUnified =
     parsed.matchedCpu?.topology === 'unified' ||
-    parsed.matchedRam?.topology === 'unified' ||
-    parsed.matchedGpu?.memoryType === 'UNIFIED'
+    parsed.matchedRam?.unified ||
+    parsed.matchedGpu?.memoryType === 'UNIFIED' ||
+    parsed.matchedGpu?.unified
 
   return {
     id,
     name: label,
+    category: overrides.category ?? parsed.category,
     mode: isUnified
       ? 'unified'
       : parsed.isLaptop
@@ -153,8 +207,9 @@ export function buildHardwareProfileFromRig(
         : 'dedicated',
     vramGb: overrides.vramGb,
     vramBandwidthGBs: overrides.vramBandwidthGBs,
-    ramGb: overrides.ramGb,
+    ramGb: Math.max(MIN_RAM_CAPACITY_GB, overrides.ramGb),
     ramBandwidthGBs: overrides.ramBandwidthGBs,
-    estimatedWatts: overrides.tdpWatts
+    estimatedWatts: overrides.tdpWatts,
+    dualGpu
   }
 }

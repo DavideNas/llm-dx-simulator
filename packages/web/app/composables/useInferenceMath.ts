@@ -1,4 +1,5 @@
 import type { HardwareProfile, ModelSpec } from '~/types/simulator'
+import { MIN_RAM_CAPACITY_GB } from '~/utils/hardwareDb'
 
 export type InferenceRegime = 'full-vram' | 'hybrid-offload' | 'unified' | 'cpu-only'
 
@@ -49,15 +50,27 @@ export function useInferenceMath() {
 
     const paramsB = Math.max(0.5, finiteOr(model.paramsB, 32, 0.5))
     const weightGb = Math.max(0.5, finiteOr(model.weightGb, 16, 0.5))
-    const modelBwEfficiency = Math.max(0.1, Math.min(1.2, finiteOr(model.bandwidthEfficiency, 0.8, 0.1)))
+    const modelBwEfficiency = Math.max(
+      0.1,
+      Math.min(1.2, finiteOr(model.bandwidthEfficiency, 0.8, 0.1))
+    )
 
     const vramGb = finiteOr(hardware.vramGb, 0, 0)
-    const ramGb = Math.max(1, finiteOr(hardware.ramGb, 32, 1))
+    const ramGb = Math.max(
+      MIN_RAM_CAPACITY_GB,
+      finiteOr(hardware.ramGb, 32, MIN_RAM_CAPACITY_GB)
+    )
     const vramBandwidthGBs = finiteOr(hardware.vramBandwidthGBs, 0, 0)
     const ramBandwidthGBs = Math.max(1, finiteOr(hardware.ramBandwidthGBs, 64, 1))
     const baseWatts = finiteOr(hardware.estimatedWatts, 250, 1)
 
-    // Stima della KV cache in funzione di parametri e finestra di contesto attiva
+    const isDualGpuDiscrete = Boolean(
+      hardware.dualGpu?.enabled &&
+        hardware.mode !== 'unified' &&
+        hardware.mode !== 'cpu-only' &&
+        vramGb > 0
+    )
+
     const kvCacheGb = Number(
       ((safeCtx / 1000) * (paramsB / 10) * KV_GB_PER_1K_TOKENS_PER_10B).toFixed(2)
     )
@@ -90,14 +103,17 @@ export function useInferenceMath() {
       offloadPenalty = fitsInMemory ? 1 : 0.3
     } else if (vramCapacity >= requiredMemoryGb) {
       regime = 'full-vram'
-      baseBandwidthGBs = vramBandwidthGBs
+      const dualBoost = isDualGpuDiscrete ? 1.15 : 1
+      baseBandwidthGBs = vramBandwidthGBs * dualBoost
       regimeEfficiency = 0.92
       offloadPenalty = 1
     } else {
       regime = 'hybrid-offload'
       const gpuShare = vramRatio
       const cpuShare = 1 - gpuShare
-      baseBandwidthGBs = gpuShare * vramBandwidthGBs + cpuShare * ramBandwidthGBs
+      const dualGpuShareBoost = isDualGpuDiscrete ? 1.08 : 1
+      baseBandwidthGBs =
+        gpuShare * vramBandwidthGBs * dualGpuShareBoost + cpuShare * ramBandwidthGBs
       regimeEfficiency = 0.62
       offloadPenalty = fitsInMemory ? 0.72 - cpuShare * 0.22 : 0.25
     }
@@ -115,14 +131,12 @@ export function useInferenceMath() {
       Math.min(bandwidthCap, rawEffectiveBandwidthGBs).toFixed(1)
     )
 
-    // Decode (TPS): i pesi restano il carico base; la KV cache aumenta il traffico per token
     const contextPressure = Math.min(1, safeCtx / 128000)
     const kvReadFactor = 0.15 + contextPressure * 0.65
     const bytesPerTokenGb = Math.max(0.5, weightGb + kvCacheGb * kvReadFactor)
     const rawTps = effectiveBandwidthGBs / bytesPerTokenGb
     const tps = Number(Math.max(0.2, Math.min(240, rawTps)).toFixed(1))
 
-    // Prefill (TTFT): guidato da safePrompt, con penalità di attenzione/KV solo a contesto saturo
     const prefillFactor =
       regime === 'full-vram'
         ? 0.00055
@@ -132,6 +146,7 @@ export function useInferenceMath() {
             ? 0.0028
             : 0.006
 
+    const dualPrefillFactor = isDualGpuDiscrete ? 0.9 : 1
     const attentionOverhead = 1 + Math.pow(contextPressure, 1.4) * 1.35
     const memoryThrashMultiplier = fitsInMemory
       ? 1
@@ -143,12 +158,12 @@ export function useInferenceMath() {
     const ttftSeconds = Number(
       Math.max(
         0.08,
-        ((safePrompt * prefillFactor * modelScale * attentionOverhead) / safeMatch) *
+        ((safePrompt * prefillFactor * dualPrefillFactor * modelScale * attentionOverhead) /
+          safeMatch) *
           memoryThrashMultiplier
       ).toFixed(2)
     )
 
-    // Stima carico elettrico in base al regime e alla pressione del contesto
     const loadScale =
       regime === 'full-vram'
         ? 0.95

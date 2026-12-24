@@ -1,18 +1,27 @@
-import type { HardwareProfile } from '~/types/simulator'
+import type { DualGpuConfig, HardwareCategory, HardwareProfile } from '~/types/simulator'
+import { MIN_RAM_CAPACITY_GB } from '~/utils/hardwareDb'
 
 export const CUSTOM_PRESETS_KEY = 'llm-dx-custom-presets-v1'
 export const CUSTOM_PRESET_DRAFT_KEY = 'llm-dx-custom-preset-draft-v1'
 export const MAX_CUSTOM_PRESETS = 30
+export const MAX_PRESET_WATTS = 1600
 
 export interface RigDraftSnapshot {
   rawInput?: string
+  category?: HardwareCategory
   cpuId?: string
   gpuId?: string
-  storageId?: string
+  dualGpuEnabled?: boolean
+  secondaryGpuId?: string
+  ramProfileId?: string
   ramKitLabel?: string
-  moboLabel?: string
+  ramCapacityGb?: number
   ddr5MtPerSec?: number
   ramChannels?: number
+  /** @deprecated Mantenuto solo per retrocompatibilità con draft precedenti */
+  storageId?: string
+  /** @deprecated Mantenuto solo per retrocompatibilità con draft precedenti */
+  moboLabel?: string
 }
 
 export interface CustomPresetRecord extends HardwareProfile {
@@ -46,13 +55,74 @@ export function createPresetId(name: string): string {
   return `custom-${slug}-${suffix}`
 }
 
+function normalizeDualGpu(item: CustomPresetRecord): DualGpuConfig | undefined {
+  const draft = item.draft
+  if (draft?.dualGpuEnabled === false) return undefined
+
+  if (item.dualGpu?.enabled) {
+    const secondaryId = item.dualGpu.secondaryGpuId || draft?.secondaryGpuId
+    return secondaryId
+      ? { ...item.dualGpu, enabled: true, secondaryGpuId: secondaryId }
+      : undefined
+  }
+
+  if (draft?.dualGpuEnabled && draft.secondaryGpuId) {
+    return {
+      enabled: true,
+      secondaryGpuId: draft.secondaryGpuId
+    }
+  }
+
+  return undefined
+}
+
+function sanitizeWattsValue(value: unknown, fallback: number): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return Math.min(MAX_PRESET_WATTS, Math.round(value))
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value)
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.min(MAX_PRESET_WATTS, Math.round(parsed))
+    }
+  }
+  return fallback
+}
+
+function normalizeRecord(item: CustomPresetRecord): CustomPresetRecord {
+  const safeRamGb =
+    typeof item.ramGb === 'number' && Number.isFinite(item.ramGb)
+      ? Math.max(MIN_RAM_CAPACITY_GB, item.ramGb)
+      : MIN_RAM_CAPACITY_GB
+
+  const normalizedCategory = item.category ?? item.draft?.category
+  const normalizedDualGpu = normalizeDualGpu(item)
+  const fallbackWatts = normalizedDualGpu ? 750 : 350
+  const safeEstimatedWatts = sanitizeWattsValue(item.estimatedWatts, fallbackWatts)
+  const safeTdpWatts =
+    typeof item.tdpWatts === 'number'
+      ? sanitizeWattsValue(item.tdpWatts, safeEstimatedWatts)
+      : item.tdpWatts
+
+  return {
+    ...item,
+    category: normalizedCategory,
+    ramGb: safeRamGb,
+    estimatedWatts: safeEstimatedWatts,
+    tdpWatts: safeTdpWatts,
+    dualGpu: normalizedDualGpu,
+    isCustom: true
+  }
+}
+
 export function loadCustomPresets(): CustomPresetRecord[] {
   if (!import.meta.client) return []
   try {
     const raw = localStorage.getItem(CUSTOM_PRESETS_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed : []
+    if (!Array.isArray(parsed)) return []
+    return parsed.map(item => normalizeRecord(item as CustomPresetRecord))
   } catch {
     return []
   }
@@ -83,18 +153,17 @@ export function upsertCustomPreset(
   if (conflictWith && !options?.allowRenameCollision) {
     return {
       list,
-      saved: { ...incoming, id: targetId, name: cleanName, isCustom: true },
+      saved: normalizeRecord({ ...incoming, id: targetId, name: cleanName }),
       conflictWith
     }
   }
 
-  const record: CustomPresetRecord = {
+  const record: CustomPresetRecord = normalizeRecord({
     ...incoming,
     id: targetId,
     name: cleanName,
-    isCustom: true,
     updatedAt: new Date().toISOString()
-  }
+  })
 
   const existingIndex = list.findIndex(item => item.id === targetId)
   let next: CustomPresetRecord[]

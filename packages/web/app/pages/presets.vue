@@ -2,76 +2,92 @@
 import hardwarePresetsJson from '~/data/hardwarePresets.json'
 import type { HardwareProfile } from '~/types/simulator'
 import {
+  CPU_DOCS,
+  MIN_RAM_CAPACITY_GB,
+  getCompatibleRamOptions,
+  getCompatibleRamProfiles
+} from '~/utils/hardwareDb'
+import {
+  createPresetId,
+  saveAndPersistCustomPreset,
+  type CustomPresetRecord
+} from '~/utils/customPresets'
+import {
   buildHardwareProfileFromRig,
   parseAndResolveRig,
   type ParsedRigResult
 } from '~/utils/rigResolver'
+import { deriveTelemetryFromRig } from '~/utils/rigTelemetry'
 
-interface CpuItem {
-  id: string
-  name: string
-  channelsMax: number
-  tflopsFp16Proxy: number
-  tdpWatts: number
-}
-
-interface MotherboardItem {
-  id: string
-  name: string
-  memoryType: 'DDR5' | 'UNIFIED'
-  channels: number
-  pcieGen: 4 | 5
-}
-
-interface RamKitItem {
-  id: string
-  name: string
-  memoryType: 'DDR5' | 'UNIFIED'
-  mtPerSec: number
-  sticks: number
-  capacityGb: number
-}
-
-const CUSTOM_PRESETS_KEY = 'llm-dx-custom-presets-v1'
 const presets = hardwarePresetsJson as HardwareProfile[]
 
-const cpus: CpuItem[] = [
-  { id: '9800x3d', name: 'Ryzen 7 9800X3D', channelsMax: 2, tflopsFp16Proxy: 4.5, tdpWatts: 120 },
-  { id: '9700x', name: 'Ryzen 7 9700X', channelsMax: 2, tflopsFp16Proxy: 4.2, tdpWatts: 65 },
-  { id: 'epyc-9004-6ch', name: 'EPYC Server (6-ch profile)', channelsMax: 6, tflopsFp16Proxy: 12.0, tdpWatts: 240 }
-]
+const selectedCpuId = ref(CPU_DOCS[0]?.id ?? '')
+const selectedRamProfileId = ref('')
+const selectedRamMtPerSec = ref(5600)
+const selectedRamCapacityGb = ref(32)
+const selectedRamSticks = ref(2)
 
-const motherboards: MotherboardItem[] = [
-  { id: 'x870-atx', name: 'X870 Dual-Channel ATX', memoryType: 'DDR5', channels: 2, pcieGen: 5 },
-  { id: 'sp5-6ch', name: 'SP5 6-Channel Board', memoryType: 'DDR5', channels: 6, pcieGen: 5 },
-  { id: 'soc-unified', name: 'SoC Unified Board', memoryType: 'UNIFIED', channels: 8, pcieGen: 5 }
-]
+const cpu = computed(() => CPU_DOCS.find(c => c.id === selectedCpuId.value) ?? CPU_DOCS[0])
 
-const ramKits: RamKitItem[] = [
-  { id: 'ddr5-6000-64', name: '64GB DDR5-6000 (2x32)', memoryType: 'DDR5', mtPerSec: 6000, sticks: 2, capacityGb: 64 },
-  { id: 'ddr5-5600-128', name: '128GB DDR5-5600 (4x32)', memoryType: 'DDR5', mtPerSec: 5600, sticks: 4, capacityGb: 128 },
-  { id: 'unified-128', name: '128GB Unified LPDDR5X', memoryType: 'UNIFIED', mtPerSec: 8533, sticks: 8, capacityGb: 128 }
-]
+const compatibleRamProfiles = computed(() =>
+  getCompatibleRamProfiles(cpu.value)
+)
 
-const selectedCpuId = ref(cpus[0].id)
-const selectedMoboId = ref(motherboards[0].id)
-const selectedRamId = ref(ramKits[0].id)
+const activeRamProfile = computed(
+  () =>
+    compatibleRamProfiles.value.find(p => p.id === selectedRamProfileId.value) ??
+    compatibleRamProfiles.value[0]
+)
 
-const cpu = computed(() => cpus.find(c => c.id === selectedCpuId.value) ?? cpus[0])
-const mobo = computed(() => motherboards.find(m => m.id === selectedMoboId.value) ?? motherboards[0])
-const ram = computed(() => ramKits.find(r => r.id === selectedRamId.value) ?? ramKits[0])
+const compatibleRamOptions = computed(() =>
+  getCompatibleRamOptions(cpu.value, activeRamProfile.value)
+)
+
+watch(
+  compatibleRamProfiles,
+  (profiles) => {
+    if (!profiles.length) {
+      selectedRamProfileId.value = ''
+      return
+    }
+    if (!profiles.some(p => p.id === selectedRamProfileId.value)) {
+      selectedRamProfileId.value = profiles[0].id
+    }
+  },
+  { immediate: true }
+)
+
+watch(
+  compatibleRamOptions,
+  (opts) => {
+    if (!opts.mtPerSecOptions.includes(selectedRamMtPerSec.value)) {
+      selectedRamMtPerSec.value = opts.defaultMtPerSec
+    }
+    if (!opts.capacitiesGb.includes(selectedRamCapacityGb.value)) {
+      selectedRamCapacityGb.value = Math.max(MIN_RAM_CAPACITY_GB, opts.defaultCapacityGb)
+    }
+  },
+  { immediate: true }
+)
 
 const compatibility = computed(() => {
   const issues: string[] = []
-  if (mobo.value.memoryType !== ram.value.memoryType) {
-    issues.push(`Incompatibilità memoria: ${mobo.value.memoryType} vs ${ram.value.memoryType}`)
+  const currentCpu = cpu.value
+  const currentProfile = activeRamProfile.value
+
+  if (!currentCpu || !currentProfile) {
+    issues.push('Nessun profilo RAM compatibile trovato per la CPU selezionata.')
   }
 
-  const activeChannels = Math.min(cpu.value.channelsMax, mobo.value.channels)
-  const stickPenalty = ram.value.memoryType === 'DDR5' && ram.value.sticks > activeChannels ? 0.78 : 1.0
-  const effectiveMt = ram.value.memoryType === 'DDR5' && ram.value.sticks >= 4
-    ? Math.min(ram.value.mtPerSec, 5200)
-    : ram.value.mtPerSec
+  const activeChannels = Math.max(1, currentCpu?.channelsMax ?? 2)
+  const isUnified = Boolean(currentProfile?.unified || currentCpu?.topology === 'unified')
+
+  const stickPenalty =
+    !isUnified && selectedRamSticks.value > activeChannels ? 0.78 : 1.0
+  const effectiveMt =
+    !isUnified && selectedRamSticks.value >= 4
+      ? Math.min(selectedRamMtPerSec.value, 5200)
+      : selectedRamMtPerSec.value
 
   const theoreticalBwGBs = Number(((effectiveMt * 8 * activeChannels) / 1000).toFixed(1))
   const matchMultiplier = Number((stickPenalty * (activeChannels >= 6 ? 1.08 : 1.0)).toFixed(2))
@@ -88,7 +104,7 @@ const compatibility = computed(() => {
 
 // --- Paste Your Rig ---
 const rigInput = ref(
-  'ASUS ProArt P16 OLED AMD Ryzen™ AI 9 HX 370 32GB GeForce RTX 5070 Ti 1TB 16" 4K Touch Windows 11 Pro'
+  'ASUS ProArt P16 OLED AMD Ryzen AI 9 HX 370 32GB GeForce RTX 5070 Ti 1TB 16" 4K Touch Windows 11 Pro'
 )
 const parsedRig = ref<ParsedRigResult | null>(null)
 const overrideVramGb = ref(12)
@@ -101,38 +117,45 @@ function analyzeRig() {
   const res = parseAndResolveRig(rigInput.value)
   parsedRig.value = res
 
-  if (res.matchedGpu) {
-    overrideVramGb.value = res.matchedGpu.vramGb
-    overrideVramBw.value = res.matchedGpu.bandwidthGBs
-  }
-  if (res.ramGb) {
-    overrideRamGb.value = res.ramGb
-  }
-  const cpuWatts = res.matchedCpu?.tdpWatts ?? 65
-  const gpuWatts = res.matchedGpu?.tdpWatts ?? 115
-  overrideWatts.value = cpuWatts + gpuWatts
+  const telemetry = deriveTelemetryFromRig(res)
+  overrideVramGb.value = telemetry.vramGb
+  overrideVramBw.value = telemetry.vramBandwidthGBs
+  overrideRamGb.value = Math.max(MIN_RAM_CAPACITY_GB, telemetry.ramGb)
+  overrideRamBw.value = telemetry.ramBandwidthGBs
+  overrideWatts.value = telemetry.estimatedWatts
 }
 
 async function saveAndSendToLane(lane: 'a' | 'b') {
   if (!parsedRig.value) analyzeRig()
+  const base = parsedRig.value!
 
-  const profile = buildHardwareProfileFromRig(parsedRig.value!, {
+  const baseProfile = buildHardwareProfileFromRig(base, {
     vramGb: overrideVramGb.value,
     vramBandwidthGBs: overrideVramBw.value,
-    ramGb: overrideRamGb.value,
+    ramGb: Math.max(MIN_RAM_CAPACITY_GB, overrideRamGb.value),
     ramBandwidthGBs: overrideRamBw.value,
     tdpWatts: overrideWatts.value
   })
 
-  if (import.meta.client) {
-    const existing: HardwareProfile[] = JSON.parse(localStorage.getItem(CUSTOM_PRESETS_KEY) || '[]')
-    existing.unshift(profile)
-    localStorage.setItem(CUSTOM_PRESETS_KEY, JSON.stringify(existing.slice(0, 20)))
+  const record: CustomPresetRecord = {
+    ...baseProfile,
+    id: createPresetId(baseProfile.name),
+    isCustom: true,
+    draft: {
+      rawInput: rigInput.value,
+      cpuId: base.matchedCpu?.id,
+      gpuId: base.matchedGpu?.id,
+      ramKitLabel: `${Math.max(MIN_RAM_CAPACITY_GB, overrideRamGb.value)}GB ${base.matchedRam?.memoryType ?? 'DDR5'}`,
+      ddr5MtPerSec: base.matchedRam?.defaultMtPerSec ?? 5600,
+      ramChannels: base.matchedCpu?.channelsMax ?? 2
+    }
   }
+
+  const saved = saveAndPersistCustomPreset(record, { allowRenameCollision: true }).saved
 
   await navigateTo({
     path: '/',
-    query: { [lane]: profile.id }
+    query: { [lane]: saved.id }
   })
 }
 
@@ -154,7 +177,7 @@ onMounted(() => {
       <div class="mx-auto flex max-w-7xl items-center justify-between px-4 py-3">
         <div>
           <h1 class="text-lg font-semibold text-white">Presets & Catalogo Hardware</h1>
-          <p class="text-xs text-slate-400">Configurazioni pronte, auto-parse da testo e composizione componenti</p>
+          <p class="text-xs text-slate-400">Configurazioni pronte, auto-parse da testo e compatibilità CPU ↔ RAM</p>
         </div>
         <NuxtLink
           to="/"
@@ -217,12 +240,11 @@ onMounted(() => {
 
             <div class="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
               <div class="flex items-center justify-between text-[11px] text-slate-400">
-                <span>RAM / Storage</span>
+                <span>RAM</span>
                 <span class="rounded bg-slate-800 px-1.5 py-0.5 text-slate-200">{{ parsedRig.confidence.ram }}</span>
               </div>
               <div class="mt-1 text-sm font-medium text-white">
                 {{ parsedRig.ramGb ? `${parsedRig.ramGb} GB` : '—' }}
-                <span v-if="parsedRig.storageGb" class="text-xs text-slate-400">· {{ parsedRig.storageGb }} GB SSD</span>
               </div>
             </div>
           </div>
@@ -245,7 +267,7 @@ onMounted(() => {
             </label>
             <label class="text-xs text-slate-300">
               RAM (GB)
-              <input v-model.number="overrideRamGb" type="number" min="1" class="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-sm text-white">
+              <input v-model.number="overrideRamGb" :min="MIN_RAM_CAPACITY_GB" type="number" class="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-sm text-white">
             </label>
             <label class="text-xs text-slate-300">
               BW RAM (GB/s)
@@ -315,7 +337,7 @@ onMounted(() => {
       <section class="space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-4">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400">
-            Catalogo & Match di Piattaforma (bozza)
+            Catalogo & Match di Piattaforma
           </h2>
           <span
             class="rounded-full px-2.5 py-0.5 text-xs font-medium"
@@ -325,25 +347,40 @@ onMounted(() => {
           </span>
         </div>
 
-        <div class="grid gap-3 md:grid-cols-3">
+        <div class="grid gap-3 md:grid-cols-4">
           <label class="space-y-1 text-xs text-slate-300">
             <span>CPU</span>
             <select v-model="selectedCpuId" class="w-full rounded-md border border-slate-700 bg-slate-800 px-2.5 py-2 text-sm text-white">
-              <option v-for="c in cpus" :key="c.id" :value="c.id">{{ c.name }}</option>
+              <option v-for="c in CPU_DOCS" :key="c.id" :value="c.id">{{ c.name }}</option>
             </select>
           </label>
 
           <label class="space-y-1 text-xs text-slate-300">
-            <span>Motherboard</span>
-            <select v-model="selectedMoboId" class="w-full rounded-md border border-slate-700 bg-slate-800 px-2.5 py-2 text-sm text-white">
-              <option v-for="m in motherboards" :key="m.id" :value="m.id">{{ m.name }}</option>
+            <span>Profilo RAM</span>
+            <select v-model="selectedRamProfileId" class="w-full rounded-md border border-slate-700 bg-slate-800 px-2.5 py-2 text-sm text-white">
+              <option v-for="r in compatibleRamProfiles" :key="r.id" :value="r.id">{{ r.name }}</option>
             </select>
           </label>
 
           <label class="space-y-1 text-xs text-slate-300">
-            <span>Kit Memoria</span>
-            <select v-model="selectedRamId" class="w-full rounded-md border border-slate-700 bg-slate-800 px-2.5 py-2 text-sm text-white">
-              <option v-for="r in ramKits" :key="r.id" :value="r.id">{{ r.name }}</option>
+            <span>Frequenza (MT/s) & Taglio</span>
+            <div class="grid grid-cols-2 gap-1.5">
+              <select v-model.number="selectedRamMtPerSec" class="rounded-md border border-slate-700 bg-slate-800 px-2 py-2 text-sm text-white">
+                <option v-for="mt in compatibleRamOptions.mtPerSecOptions" :key="mt" :value="mt">{{ mt }}</option>
+              </select>
+              <select v-model.number="selectedRamCapacityGb" class="rounded-md border border-slate-700 bg-slate-800 px-2 py-2 text-sm text-white">
+                <option v-for="cap in compatibleRamOptions.capacitiesGb" :key="cap" :value="cap">{{ cap }} GB</option>
+              </select>
+            </div>
+          </label>
+
+          <label class="space-y-1 text-xs text-slate-300">
+            <span>Banchi (stick)</span>
+            <select v-model.number="selectedRamSticks" class="w-full rounded-md border border-slate-700 bg-slate-800 px-2.5 py-2 text-sm text-white">
+              <option :value="1">1 stick</option>
+              <option :value="2">2 stick</option>
+              <option :value="4">4 stick</option>
+              <option :value="8">8 stick</option>
             </select>
           </label>
         </div>

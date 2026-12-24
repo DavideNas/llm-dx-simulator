@@ -4,15 +4,21 @@ import cpusJson from '~/data/hardware-db/cpus.json'
 import gpusJson from '~/data/hardware-db/gpus.json'
 import ramJson from '~/data/hardware-db/ram.json'
 
+export const RIG_CATEGORIES = ['pc', 'mac', 'macbook', 'laptop', 'mini'] as const
+export type RigCategory = (typeof RIG_CATEGORIES)[number]
+
 export const MemoryType = {
   DDR4: 'DDR4',
   DDR5: 'DDR5',
+  LPDDR5: 'LPDDR5',
   LPDDR5X: 'LPDDR5X'
 } as const
 
 export type MemoryType = (typeof MemoryType)[keyof typeof MemoryType]
 
 export type MemoryTopology = 'discrete' | 'unified'
+
+export const MIN_RAM_CAPACITY_GB = 16
 
 export const MEMORY_TYPE_OPTIONS: Array<{
   value: MemoryType
@@ -21,6 +27,7 @@ export const MEMORY_TYPE_OPTIONS: Array<{
 }> = [
   { value: MemoryType.DDR4, label: 'DDR4', defaultMtPerSec: 3200 },
   { value: MemoryType.DDR5, label: 'DDR5', defaultMtPerSec: 5600 },
+  { value: MemoryType.LPDDR5, label: 'LPDDR5', defaultMtPerSec: 6400 },
   { value: MemoryType.LPDDR5X, label: 'LPDDR5X', defaultMtPerSec: 8000 }
 ]
 
@@ -38,6 +45,9 @@ export interface GpuDoc {
   vendor?: 'amd' | 'nvidia' | 'intel' | 'apple'
   name: string
   aliases: string[]
+  categories?: RigCategory[]
+  socId?: string
+  unified?: boolean
   vramGb: number
   memoryType: 'GDDR6' | 'GDDR6X' | 'GDDR7' | 'HBM3' | 'UNIFIED'
   bandwidthGBs: number
@@ -51,15 +61,21 @@ export interface CpuDoc {
   vendor?: 'amd' | 'intel' | 'apple' | 'nvidia'
   name: string
   aliases: string[]
+  categories: RigCategory[]
   socket?: string
   cores?: number
   threads?: number
   topology: MemoryTopology
   supportedMemoryTypes: MemoryType[]
+  supportedCapacitiesGb?: number[]
+  maxMemoryGb?: number
+  supportedMtPerSec?: number[]
   channelsMax: number
   maxMtPerSec?: number
   pcieGen: 4 | 5 | null
   pcieLanes: number
+  supportsMultiGpu?: boolean
+  multiGpuLanePenalty?: number
   tdpWatts: number
   tflopsFp16Proxy?: number
   isLaptop?: boolean
@@ -69,16 +85,16 @@ export interface CpuDoc {
 export interface RamDoc {
   id: string
   name: string
-  aliases: string[]
-  topology: MemoryTopology
+  aliases?: string[]
   memoryType: MemoryType
-  capacityGb: number
-  sticks: number
-  channels: number
-  mtPerSec: number
-  bandwidthGBs: number
+  categories: RigCategory[]
+  unified: boolean
+  mtPerSecOptions: number[]
+  capacitiesGb: number[]
+  defaultMtPerSec: number
+  defaultCapacityGb: number
+  tdpWattsPerStick?: number
   ecc?: boolean
-  socOnly?: boolean
   priceEur?: number | null
 }
 
@@ -89,10 +105,16 @@ export interface StorageDoc {
   seqReadGBs: number
 }
 
+export interface CompatibleRamOptions {
+  profile: RamDoc | null
+  mtPerSecOptions: number[]
+  capacitiesGb: number[]
+  defaultMtPerSec: number
+  defaultCapacityGb: number
+}
+
 export const CPU_DOCS = cpusJson as CpuDoc[]
-
 export const GPU_DOCS = gpusJson as GpuDoc[]
-
 export const RAM_DOCS = ramJson as RamDoc[]
 
 export const STORAGE_DOCS: StorageDoc[] = [
@@ -106,6 +128,105 @@ export const STORAGE_DOCS: StorageDoc[] = [
 
 const normalize = (s: string) =>
   s.toLowerCase().replace(/™|®|nvidia|geforce/g, ' ').replace(/\s+/g, ' ').trim()
+
+const normalizeMemType = (value: string) => value.trim().toUpperCase()
+
+export function canEnableDualGpu(cpu: CpuDoc | undefined, category: RigCategory): boolean {
+  if (category !== 'pc' || !cpu) return false
+  if (cpu.topology === 'unified') return false
+  if (typeof cpu.supportsMultiGpu === 'boolean') return cpu.supportsMultiGpu
+  return (cpu.pcieLanes ?? 0) >= 20
+}
+
+export function getCompatibleGpus(
+  cpu: CpuDoc | undefined,
+  gpus: GpuDoc[] = GPU_DOCS,
+  category?: RigCategory
+): GpuDoc[] {
+  if (!cpu) {
+    return category
+      ? gpus.filter(g => !g.categories?.length || g.categories.includes(category))
+      : gpus
+  }
+
+  if (cpu.topology === 'unified') {
+    const socMatches = gpus.filter(g => g.socId === cpu.id)
+    if (socMatches.length) return socMatches
+    return gpus.filter(g => Boolean(g.unified))
+  }
+
+  return gpus.filter(g => {
+    if (g.unified || g.socId) return false
+    if (!category) return true
+    return !g.categories?.length || g.categories.includes(category)
+  })
+}
+
+export function getCompatibleRamProfiles(
+  cpu: CpuDoc | undefined,
+  ramProfiles: RamDoc[] = RAM_DOCS,
+  category?: RigCategory
+): RamDoc[] {
+  if (!cpu) return ramProfiles
+
+  const allowedTypes = new Set((cpu.supportedMemoryTypes ?? []).map(normalizeMemType))
+
+  return ramProfiles.filter(ram => {
+    const matchesType = allowedTypes.has(normalizeMemType(ram.memoryType))
+    const matchesCat = !category || !ram.categories?.length || ram.categories.includes(category)
+    const matchesTopology = cpu.topology === 'unified' ? Boolean(ram.unified) : !ram.unified
+    return matchesType && matchesCat && matchesTopology
+  })
+}
+
+export function getCompatibleRamOptions(
+  cpu: CpuDoc | undefined,
+  profile: RamDoc | undefined
+): CompatibleRamOptions {
+  if (!cpu || !profile) {
+    return {
+      profile: profile ?? null,
+      mtPerSecOptions: profile?.mtPerSecOptions ?? [],
+      capacitiesGb: (profile?.capacitiesGb ?? []).filter(cap => cap >= MIN_RAM_CAPACITY_GB),
+      defaultMtPerSec: profile?.defaultMtPerSec ?? 3200,
+      defaultCapacityGb: Math.max(MIN_RAM_CAPACITY_GB, profile?.defaultCapacityGb ?? 32)
+    }
+  }
+
+  const cpuMtSet = cpu.supportedMtPerSec?.length ? new Set(cpu.supportedMtPerSec) : null
+  const mtPerSecOptions = profile.mtPerSecOptions.filter(mt =>
+    cpuMtSet ? cpuMtSet.has(mt) : cpu.maxMtPerSec ? mt <= cpu.maxMtPerSec : true
+  )
+
+  const cpuCapSet = cpu.supportedCapacitiesGb?.length ? new Set(cpu.supportedCapacitiesGb) : null
+  const capacitiesGb = profile.capacitiesGb.filter(cap => {
+    if (cap < MIN_RAM_CAPACITY_GB) return false
+    if (cpuCapSet) return cpuCapSet.has(cap)
+    if (typeof cpu.maxMemoryGb === 'number') return cap <= cpu.maxMemoryGb
+    return true
+  })
+
+  const finalMtOptions = mtPerSecOptions.length ? mtPerSecOptions : profile.mtPerSecOptions
+  const finalCaps = capacitiesGb.length
+    ? capacitiesGb
+    : [Math.max(MIN_RAM_CAPACITY_GB, profile.defaultCapacityGb)]
+
+  const defaultMtPerSec = finalMtOptions.includes(profile.defaultMtPerSec)
+    ? profile.defaultMtPerSec
+    : finalMtOptions[0]
+
+  const defaultCapacityGb = finalCaps.includes(profile.defaultCapacityGb)
+    ? profile.defaultCapacityGb
+    : finalCaps[0]
+
+  return {
+    profile,
+    mtPerSecOptions: finalMtOptions,
+    capacitiesGb: finalCaps,
+    defaultMtPerSec,
+    defaultCapacityGb
+  }
+}
 
 export function findGpuDoc(rawText: string, explicitVramGb?: number): GpuDoc | null {
   const text = normalize(rawText)
@@ -130,30 +251,39 @@ export function findCpuDoc(rawText: string): CpuDoc | null {
 
 export function findRamDoc(
   rawText: string,
-  options?: { topology?: MemoryTopology; capacityGb?: number }
+  options?: { topology?: MemoryTopology; capacityGb?: number; memoryType?: MemoryType }
 ): RamDoc | null {
   const text = normalize(rawText)
 
-  const pool = options?.topology
-    ? RAM_DOCS.filter(doc => doc.topology === options.topology)
-    : RAM_DOCS
+  let pool = RAM_DOCS
+  if (options?.topology) {
+    const isUnified = options.topology === 'unified'
+    pool = pool.filter(doc => doc.unified === isUnified)
+  }
+  if (options?.memoryType) {
+    const target = normalizeMemType(options.memoryType)
+    const typed = pool.filter(doc => normalizeMemType(doc.memoryType) === target)
+    if (typed.length) pool = typed
+  }
 
-  const candidates = (pool.length ? pool : RAM_DOCS).filter(doc =>
-    [doc.name, ...doc.aliases].some(alias => text.includes(normalize(alias)))
+  const candidates = pool.filter(doc =>
+    [doc.name, ...(doc.aliases ?? [])].some(alias => text.includes(normalize(alias)))
   )
 
   if (candidates.length) {
     if (options?.capacityGb) {
-      return candidates.find(c => c.capacityGb === options.capacityGb) ?? candidates[0]
+      return candidates.find(c => c.capacitiesGb.includes(options.capacityGb!)) ?? candidates[0]
     }
     return candidates[0]
   }
 
   if (options?.topology === 'unified' && options?.capacityGb) {
-    return RAM_DOCS.find(c => c.topology === 'unified' && c.capacityGb === options.capacityGb) ?? null
+    return (
+      RAM_DOCS.find(c => c.unified && c.capacitiesGb.includes(options.capacityGb!)) ?? null
+    )
   }
 
-  return null
+  return pool[0] ?? null
 }
 
 export function findStorageDoc(rawText: string): StorageDoc | null {
