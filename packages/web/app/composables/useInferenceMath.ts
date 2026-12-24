@@ -1,5 +1,6 @@
 import type { HardwareProfile, ModelSpec } from '~/types/simulator'
 import { MIN_RAM_CAPACITY_GB } from '~/utils/hardwareDb'
+import { calcWallPower, normalizePsuTier, type PsuTier } from '~/utils/psuPower'
 
 export type InferenceRegime = 'full-vram' | 'hybrid-offload' | 'unified' | 'cpu-only'
 
@@ -21,6 +22,12 @@ export interface InferenceEstimate {
   tps: number
   ttftSeconds: number
   estimatedWatts: number
+  psuTier: PsuTier
+  psuLabel: string
+  psuEfficiency: number
+  wallWatts: number
+  kw: number
+  kwhPerHour: number
 }
 
 const KV_GB_PER_1K_TOKENS_PER_10B = 0.045
@@ -47,11 +54,13 @@ export function useInferenceMath() {
     model: ModelSpec,
     contextTokens: number,
     promptTokens = 512,
-    matchMultiplier = 1
+    matchMultiplier = 1,
+    psuTier: PsuTier = 'gold'
   ): InferenceEstimate {
     const safeCtx = Math.max(512, finiteOr(contextTokens, 4096, 512))
     const safePrompt = Math.max(64, Math.min(finiteOr(promptTokens, 512, 64), safeCtx))
     const safeMatch = clamp(finiteOr(matchMultiplier, 1, 0.5), 0.5, 2)
+    const safePsuTier = normalizePsuTier(psuTier, 'gold')
 
     const paramsB = Math.max(0.5, finiteOr(model.paramsB, 32, 0.5))
     const weightGb = Math.max(0.5, finiteOr(model.weightGb, 16, 0.5))
@@ -197,6 +206,8 @@ export function useInferenceMath() {
       MAX_TOTAL_RIG_WATTS
     )
 
+    const wallPower = calcWallPower(estimatedWatts, safePsuTier)
+
     const bottleneckReason: BottleneckReason = !fitsInMemory
       ? 'oom'
       : regime === 'hybrid-offload'
@@ -216,7 +227,13 @@ export function useInferenceMath() {
       effectiveBandwidthGBs,
       tps,
       ttftSeconds,
-      estimatedWatts
+      estimatedWatts,
+      psuTier: wallPower.tier,
+      psuLabel: wallPower.label,
+      psuEfficiency: wallPower.efficiency,
+      wallWatts: wallPower.wallWatts,
+      kw: wallPower.kw,
+      kwhPerHour: wallPower.kwhPerHour
     }
   }
 

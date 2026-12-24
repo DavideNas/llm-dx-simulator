@@ -7,6 +7,12 @@ import RigSetupModal from '~/components/RigSetupModal.vue'
 import hardwarePresetsJson from '~/data/hardwarePresets.json'
 import type { HardwareProfile } from '~/types/simulator'
 import { loadCustomPresets, type CustomPresetRecord } from '~/utils/customPresets'
+import {
+  PSU_TIER_ORDER,
+  PSU_TIERS,
+  normalizePsuTier,
+  type PsuTier
+} from '~/utils/psuPower'
 
 const route = useRoute()
 const router = useRouter()
@@ -48,6 +54,8 @@ export function planOffload(vramGb: number, weightGb: number) {
 
 // Suggerimento: riduci il contesto o passa a memoria unificata se il TTFT supera la soglia di flow.`
 
+const psuTier = ref<PsuTier>(normalizePsuTier(route.query.psu, 'gold'))
+
 const hwAId = ref<string>(
   typeof route.query.a === 'string' && basePresets.some(h => h.id === route.query.a)
     ? route.query.a
@@ -86,12 +94,26 @@ const { estimateInference } = useInferenceMath()
 
 const estA = computed(() => {
   if (!hwA.value || !activeModel.value) return null
-  return estimateInference(hwA.value, activeModel.value, contextTokens.value, promptTokens.value)
+  return estimateInference(
+    hwA.value,
+    activeModel.value,
+    contextTokens.value,
+    promptTokens.value,
+    1,
+    psuTier.value
+  )
 })
 
 const estB = computed(() => {
   if (!hwB.value || !activeModel.value) return null
-  return estimateInference(hwB.value, activeModel.value, contextTokens.value, promptTokens.value)
+  return estimateInference(
+    hwB.value,
+    activeModel.value,
+    contextTokens.value,
+    promptTokens.value,
+    1,
+    psuTier.value
+  )
 })
 
 function poolGbFor(hw: CustomPresetRecord | undefined): number {
@@ -171,6 +193,9 @@ function syncLaneIdsFromQuery() {
   if (queryB && hardwarePresets.value.some(h => h.id === queryB)) {
     hwBId.value = queryB
   }
+  if (typeof route.query.psu === 'string') {
+    psuTier.value = normalizePsuTier(route.query.psu, 'gold')
+  }
 }
 
 onMounted(() => {
@@ -179,20 +204,22 @@ onMounted(() => {
   isHydrated.value = true
 })
 
-watch([hwAId, hwBId, modelId, contextTokens], ([a, b, model, ctx]) => {
+watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu]) => {
   if (!isHydrated.value || !a || !b) return
   const nextQuery = {
     ...route.query,
     a,
     b,
     model,
-    ctx: String(ctx)
+    ctx: String(ctx),
+    psu
   }
   if (
     route.query.a === nextQuery.a &&
     route.query.b === nextQuery.b &&
     route.query.model === nextQuery.model &&
-    route.query.ctx === nextQuery.ctx
+    route.query.ctx === nextQuery.ctx &&
+    route.query.psu === nextQuery.psu
   ) {
     return
   }
@@ -244,6 +271,22 @@ watch([hwAId, hwBId, modelId, contextTokens], ([a, b, model, ctx]) => {
               <option :value="32768">32K</option>
               <option :value="65536">64K</option>
               <option :value="128000">128K</option>
+            </select>
+          </label>
+
+          <label class="flex items-center gap-2 text-xs text-slate-300">
+            <span>PSU</span>
+            <select
+              v-model="psuTier"
+              class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
+            >
+              <option
+                v-for="tier in PSU_TIER_ORDER"
+                :key="tier"
+                :value="tier"
+              >
+                {{ PSU_TIERS[tier].label }}
+              </option>
             </select>
           </label>
 
@@ -335,6 +378,9 @@ watch([hwAId, hwBId, modelId, contextTokens], ([a, b, model, ctx]) => {
           <div>
             <div class="text-[11px] text-slate-400">Load</div>
             <div class="text-base font-semibold text-white">{{ estA?.estimatedWatts ?? '—' }}W</div>
+            <div v-if="estA" class="text-[10px] text-slate-400">
+              {{ estA.wallWatts }}W presa · {{ estA.kwhPerHour }} kWh/h
+            </div>
           </div>
         </div>
 
@@ -420,6 +466,9 @@ watch([hwAId, hwBId, modelId, contextTokens], ([a, b, model, ctx]) => {
           <div>
             <div class="text-[11px] text-slate-400">Load</div>
             <div class="text-base font-semibold text-white">{{ estB?.estimatedWatts ?? '—' }}W</div>
+            <div v-if="estB" class="text-[10px] text-slate-400">
+              {{ estB.wallWatts }}W presa · {{ estB.kwhPerHour }} kWh/h
+            </div>
           </div>
         </div>
 

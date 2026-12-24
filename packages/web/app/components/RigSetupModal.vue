@@ -345,7 +345,7 @@ function syncFromResult(
 
   const resolvedVramBw = activeSecondaryGpu
     ? computeDualGpuVramBandwidth(gpu1, activeSecondaryGpu, telemetry.vramBandwidthGBs)
-    : sanitizeNumber(telemetry.vramBandwidthGBs, 0, 0)
+    : sanitizeNumber(gpu1?.bandwidthGBs, telemetry.vramBandwidthGBs, 0)
 
   const resolvedRamGb = Math.max(
     MIN_RAM_CAPACITY_GB,
@@ -379,6 +379,7 @@ function selectCategory(cat: RigCategory) {
   }
 
   manualOverrides.value.estimatedWatts = false
+  manualOverrides.value.vramGb = false
   manualOverrides.value.vramBandwidthGBs = false
   onSlotChange()
 }
@@ -391,6 +392,7 @@ function onToggleDualGpu() {
     selectedSecondaryGpuId.value = selectedGpuId.value || compatibleGpus.value[0]?.id || ''
   }
   manualOverrides.value.estimatedWatts = false
+  manualOverrides.value.vramGb = false
   manualOverrides.value.vramBandwidthGBs = false
   onSlotChange()
 }
@@ -468,15 +470,16 @@ function hydrateFromPreset(preset: CustomPresetRecord) {
     })
   selectedRamProfileId.value = matchedRam?.id ?? compatibleRamProfiles.value[0]?.id ?? ''
 
+  // Non bloccare VRAM e BW VRAM all'apertura: se l'utente cambia GPU devono ricalcolarsi.
   manualOverrides.value = {
     name: true,
-    mode: true,
-    vramGb: true,
-    vramBandwidthGBs: true,
-    ramGb: true,
-    ramBandwidthGBs: true,
-    ddr5MtPerSec: true,
-    estimatedWatts: hasValidWatts
+    mode: false,
+    vramGb: false,
+    vramBandwidthGBs: false,
+    ramGb: false,
+    ramBandwidthGBs: false,
+    ddr5MtPerSec: false,
+    estimatedWatts: false
   }
 
   applyCascadeConstraints({ keepUserValues: true })
@@ -501,9 +504,16 @@ function hydrateFromPreset(preset: CustomPresetRecord) {
     secondaryGpu: res.matchedSecondaryGpu ?? null
   })
   derivedTelemetry.value = refreshed
-  if (!hasValidWatts) {
-    estimatedWatts.value = refreshed.estimatedWatts
+
+  const gpu1 = primaryGpuDoc.value
+  const activeSecondaryGpu = res.matchedSecondaryGpu ?? null
+  if (gpu1) {
+    vramGb.value = gpu1.vramGb + (activeSecondaryGpu ? activeSecondaryGpu.vramGb : 0)
+    vramBandwidthGBs.value = activeSecondaryGpu
+      ? computeDualGpuVramBandwidth(gpu1, activeSecondaryGpu, refreshed.vramBandwidthGBs)
+      : sanitizeNumber(gpu1.bandwidthGBs, refreshed.vramBandwidthGBs, 0)
   }
+  estimatedWatts.value = refreshed.estimatedWatts
 }
 
 function runParse(forceResetOverrides = false) {
@@ -513,6 +523,10 @@ function runParse(forceResetOverrides = false) {
 function onSlotChange() {
   const prevMt = ramMtPerSec.value
   const prevCap = ramCapacityGb.value
+
+  manualOverrides.value.vramGb = false
+  manualOverrides.value.vramBandwidthGBs = false
+  manualOverrides.value.estimatedWatts = false
 
   applyCascadeConstraints({ keepUserValues: true })
 
