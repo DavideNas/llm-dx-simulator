@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { modelGroups, modelPresets } from '~/data/modelPresets'
 import { useInferenceMath } from '~/composables/useInferenceMath'
 import { useTokenStreamer } from '~/composables/useTokenStreamer'
 import RigSetupModal from '~/components/RigSetupModal.vue'
 
 import hardwarePresetsJson from '~/data/hardwarePresets.json'
-import type { HardwareProfile, ModelSpec } from '~/types/simulator'
+import type { HardwareProfile } from '~/types/simulator'
 import { loadCustomPresets, type CustomPresetRecord } from '~/utils/customPresets'
 
 const route = useRoute()
@@ -12,6 +13,7 @@ const router = useRouter()
 
 const basePresets = hardwarePresetsJson as HardwareProfile[]
 const customPresets = ref<CustomPresetRecord[]>([])
+const isHydrated = ref(false)
 
 const fallbackHardware: CustomPresetRecord = {
   id: 'fallback-rig',
@@ -28,37 +30,6 @@ const hardwarePresets = computed<CustomPresetRecord[]>(() => {
   const combined = [...customPresets.value, ...basePresets]
   return combined.length ? combined : [fallbackHardware]
 })
-
-const modelPresets: ModelSpec[] = [
-  {
-    id: 'qwen-coder-32b-q4',
-    name: 'Qwen2.5-Coder 32B (Q4_K_M)',
-    paramsB: 32,
-    weightGb: 19.5,
-    bandwidthEfficiency: 0.75
-  },
-  {
-    id: 'llama-70b-q4',
-    name: 'Llama 3.3 70B (Q4_K_M)',
-    paramsB: 70,
-    weightGb: 40.5,
-    bandwidthEfficiency: 0.72
-  },
-  {
-    id: 'deepseek-r1-32b-q4',
-    name: 'DeepSeek-R1 Distill 32B (Q4)',
-    paramsB: 32,
-    weightGb: 19.8,
-    bandwidthEfficiency: 0.74
-  },
-  {
-    id: 'gemma-27b-q4',
-    name: 'Gemma 3 27B (Q4_K_M)',
-    paramsB: 27,
-    weightGb: 16.5,
-    bandwidthEfficiency: 0.78
-  }
-]
 
 const regimeLabel: Record<string, string> = {
   'full-vram': 'Full VRAM',
@@ -122,6 +93,13 @@ const estB = computed(() => {
   if (!hwB.value || !activeModel.value) return null
   return estimateInference(hwB.value, activeModel.value, contextTokens.value, promptTokens.value)
 })
+
+function poolGbFor(hw: CustomPresetRecord | undefined): number {
+  if (!hw) return 0
+  const vram = Number.isFinite(hw.vramGb) ? Math.max(0, hw.vramGb) : 0
+  const ram = Number.isFinite(hw.ramGb) ? Math.max(0, hw.ramGb) : 0
+  return hw.mode === 'unified' ? Math.max(vram, ram) : vram + ram
+}
 
 function createFallbackStreamer() {
   return {
@@ -198,19 +176,27 @@ function syncLaneIdsFromQuery() {
 onMounted(() => {
   customPresets.value = loadCustomPresets()
   syncLaneIdsFromQuery()
+  isHydrated.value = true
 })
 
 watch([hwAId, hwBId, modelId, contextTokens], ([a, b, model, ctx]) => {
-  if (!a || !b) return
-  router.replace({
-    query: {
-      ...route.query,
-      a,
-      b,
-      model,
-      ctx: String(ctx)
-    }
-  })
+  if (!isHydrated.value || !a || !b) return
+  const nextQuery = {
+    ...route.query,
+    a,
+    b,
+    model,
+    ctx: String(ctx)
+  }
+  if (
+    route.query.a === nextQuery.a &&
+    route.query.b === nextQuery.b &&
+    route.query.model === nextQuery.model &&
+    route.query.ctx === nextQuery.ctx
+  ) {
+    return
+  }
+  router.replace({ query: nextQuery })
 })
 </script>
 
@@ -231,9 +217,19 @@ watch([hwAId, hwBId, modelId, contextTokens], ([a, b, model, ctx]) => {
               v-model="modelId"
               class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
             >
-              <option v-for="m in modelPresets" :key="m.id" :value="m.id">
-                {{ m.name }}
-              </option>
+              <optgroup
+                v-for="group in modelGroups"
+                :key="group"
+                :label="group"
+              >
+                <option
+                  v-for="m in modelPresets.filter(item => (item.group ?? 'Preset storici') === group)"
+                  :key="m.id"
+                  :value="m.id"
+                >
+                  {{ m.name }}{{ m.hint ? ` — ${m.hint}` : '' }}
+                </option>
+              </optgroup>
             </select>
           </label>
 
@@ -307,12 +303,20 @@ watch([hwAId, hwBId, modelId, contextTokens], ([a, b, model, ctx]) => {
               ✎
             </button>
           </div>
-          <span
-            class="rounded-full px-2.5 py-0.5 text-xs font-medium"
-            :class="estA?.fitsInMemory ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'"
-          >
-            {{ regimeLabel?.[estA?.regime ?? 'full-vram'] ?? estA?.regime ?? 'Full VRAM' }} · {{ estA?.fitsInMemory ? 'OK' : 'OOM Risk' }}
-          </span>
+          <div class="flex flex-wrap items-center gap-2">
+            <span
+              v-if="estA"
+              class="text-[11px] text-slate-400"
+            >
+              {{ estA.requiredMemoryGb }} / {{ poolGbFor(hwA) }} GB
+            </span>
+            <span
+              class="rounded-full px-2.5 py-0.5 text-xs font-medium"
+              :class="estA?.fitsInMemory ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'"
+            >
+              {{ regimeLabel?.[estA?.regime ?? 'full-vram'] ?? estA?.regime ?? 'Full VRAM' }} · {{ estA?.fitsInMemory ? 'OK' : 'OOM Risk' }}
+            </span>
+          </div>
         </div>
 
         <div class="grid grid-cols-4 gap-2 border-b border-slate-800 bg-slate-950/50 px-4 py-3 text-center">
@@ -384,12 +388,20 @@ watch([hwAId, hwBId, modelId, contextTokens], ([a, b, model, ctx]) => {
               ✎
             </button>
           </div>
-          <span
-            class="rounded-full px-2.5 py-0.5 text-xs font-medium"
-            :class="estB?.fitsInMemory ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'"
-          >
-            {{ regimeLabel?.[estB?.regime ?? 'full-vram'] ?? estB?.regime ?? 'Full VRAM' }} · {{ estB?.fitsInMemory ? 'OK' : 'OOM Risk' }}
-          </span>
+          <div class="flex flex-wrap items-center gap-2">
+            <span
+              v-if="estB"
+              class="text-[11px] text-slate-400"
+            >
+              {{ estB.requiredMemoryGb }} / {{ poolGbFor(hwB) }} GB
+            </span>
+            <span
+              class="rounded-full px-2.5 py-0.5 text-xs font-medium"
+              :class="estB?.fitsInMemory ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'"
+            >
+              {{ regimeLabel?.[estB?.regime ?? 'full-vram'] ?? estB?.regime ?? 'Full VRAM' }} · {{ estB?.fitsInMemory ? 'OK' : 'OOM Risk' }}
+            </span>
+          </div>
         </div>
 
         <div class="grid grid-cols-4 gap-2 border-b border-slate-800 bg-slate-950/50 px-4 py-3 text-center">

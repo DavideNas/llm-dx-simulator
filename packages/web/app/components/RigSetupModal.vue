@@ -110,6 +110,18 @@ function sanitizeNumber(value: unknown, fallback: number, min = 0): number {
   return Math.max(min, fallback)
 }
 
+function pickClosestOption(options: number[], target: number, fallback: number): number {
+  if (!options.length) return fallback
+  if (options.includes(target)) return target
+
+  return [...options].sort((a, b) => {
+    const diffA = Math.abs(a - target)
+    const diffB = Math.abs(b - target)
+    if (diffA !== diffB) return diffA - diffB
+    return a - b
+  })[0]
+}
+
 function readCpuWatts(cpu: CpuDocWithWatts | undefined | null): number | null {
   const raw = cpu?.tdpWatts ?? cpu?.watts ?? cpu?.tdp
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
@@ -174,7 +186,6 @@ const secondaryGpuDoc = computed<GpuDoc | undefined>(() =>
     : undefined
 )
 
-// estimatedWatts è già sincronizzato con deriveTelemetryFromRig (che include secondaryGpu)
 const displayWatts = computed(() =>
   Math.round(sanitizeNumber(estimatedWatts.value, derivedTelemetry.value?.estimatedWatts ?? 250, 1))
 )
@@ -196,7 +207,6 @@ function computeDualGpuVramBandwidth(
   const baseBw = sanitizeNumber(gpu1?.bandwidthGBs, fallbackBw, 0)
   if (!gpu1 || !gpu2) return baseBw
   const secondBw = sanitizeNumber(gpu2.bandwidthGBs, baseBw, 0)
-  // Baseline conservativa per multi-GPU su bus separati (evita il 2x lineare)
   return Number((Math.max(baseBw, secondBw) * 1.15).toFixed(1))
 }
 
@@ -224,17 +234,25 @@ function applyCascadeConstraints(options?: { keepUserValues?: boolean }) {
     selectedSecondaryGpuId.value = validSecondary?.id ?? ''
   }
 
-  // 3. Profilo RAM compatibile
+  // 3. Profilo RAM compatibile + frequenza/capacità più vicina se non compatibile
   const profiles = compatibleRamProfiles.value
   if (profiles.length) {
     const validProfile = profiles.find(p => p.id === selectedRamProfileId.value) ?? profiles[0]
     selectedRamProfileId.value = validProfile.id
 
     const opts = getCompatibleRamOptions(cpu, validProfile)
-    if (!keep || !opts.mtPerSecOptions.includes(ramMtPerSec.value)) {
+    if (keep) {
+      ramMtPerSec.value = pickClosestOption(
+        opts.mtPerSecOptions,
+        ramMtPerSec.value,
+        opts.defaultMtPerSec
+      )
+      ramCapacityGb.value = Math.max(
+        MIN_RAM_CAPACITY_GB,
+        pickClosestOption(opts.capacitiesGb, ramCapacityGb.value, opts.defaultCapacityGb)
+      )
+    } else {
       ramMtPerSec.value = opts.defaultMtPerSec
-    }
-    if (!keep || !opts.capacitiesGb.includes(ramCapacityGb.value)) {
       ramCapacityGb.value = Math.max(MIN_RAM_CAPACITY_GB, opts.defaultCapacityGb)
     }
 
@@ -250,7 +268,13 @@ function applyCascadeConstraints(options?: { keepUserValues?: boolean }) {
   }
 }
 
-function syncFromResult(res: ParsedRigResult, resetOverrides = false) {
+function syncFromResult(
+  res: ParsedRigResult,
+  resetOverrides = false,
+  options?: { preserveRamSelection?: boolean }
+) {
+  const preserveRam = Boolean(options?.preserveRamSelection)
+
   if (resetOverrides) {
     manualOverrides.value = {
       name: false,
@@ -275,24 +299,26 @@ function syncFromResult(res: ParsedRigResult, resetOverrides = false) {
     selectedSecondaryGpuId.value = res.matchedSecondaryGpu.id
   }
 
-  applyCascadeConstraints({ keepUserValues: false })
+  if (!preserveRam) {
+    applyCascadeConstraints({ keepUserValues: false })
 
-  const profile = selectedRamProfile.value
-  if (res.matchedRam) {
-    if (res.matchedRam.defaultMtPerSec && !manualOverrides.value.ddr5MtPerSec) {
-      ramMtPerSec.value = res.matchedRam.defaultMtPerSec
-      ddr5MtPerSec.value = res.matchedRam.defaultMtPerSec
+    const profile = selectedRamProfile.value
+    if (res.matchedRam) {
+      if (res.matchedRam.defaultMtPerSec && !manualOverrides.value.ddr5MtPerSec) {
+        ramMtPerSec.value = res.matchedRam.defaultMtPerSec
+        ddr5MtPerSec.value = res.matchedRam.defaultMtPerSec
+      }
+    } else if (res.ramGb) {
+      const validCaps = compatibleRamOptions.value.capacitiesGb
+      const clampedCap = validCaps.includes(res.ramGb)
+        ? res.ramGb
+        : Math.max(MIN_RAM_CAPACITY_GB, compatibleRamOptions.value.defaultCapacityGb)
+      ramCapacityGb.value = clampedCap
     }
-  } else if (res.ramGb) {
-    const validCaps = compatibleRamOptions.value.capacitiesGb
-    const clampedCap = validCaps.includes(res.ramGb)
-      ? res.ramGb
-      : Math.max(MIN_RAM_CAPACITY_GB, compatibleRamOptions.value.defaultCapacityGb)
-    ramCapacityGb.value = clampedCap
-  }
 
-  if (profile) {
-    ramKitLabel.value = `${ramCapacityGb.value}GB ${profile.memoryType}-${ramMtPerSec.value}`
+    if (profile) {
+      ramKitLabel.value = `${ramCapacityGb.value}GB ${profile.memoryType}-${ramMtPerSec.value}`
+    }
   }
 
   const effectiveMode = manualOverrides.value.mode
@@ -373,12 +399,15 @@ function onRamSelectionChange() {
   const profile = selectedRamProfile.value
   const opts = compatibleRamOptions.value
   if (profile) {
-    if (!opts.mtPerSecOptions.includes(ramMtPerSec.value)) {
-      ramMtPerSec.value = opts.defaultMtPerSec
-    }
-    if (!opts.capacitiesGb.includes(ramCapacityGb.value)) {
-      ramCapacityGb.value = Math.max(MIN_RAM_CAPACITY_GB, opts.defaultCapacityGb)
-    }
+    ramMtPerSec.value = pickClosestOption(
+      opts.mtPerSecOptions,
+      ramMtPerSec.value,
+      opts.defaultMtPerSec
+    )
+    ramCapacityGb.value = Math.max(
+      MIN_RAM_CAPACITY_GB,
+      pickClosestOption(opts.capacitiesGb, ramCapacityGb.value, opts.defaultCapacityGb)
+    )
     ddr5MtPerSec.value = ramMtPerSec.value
     ramKitLabel.value = `${ramCapacityGb.value}GB ${profile.memoryType}-${ramMtPerSec.value}`
   }
@@ -482,19 +511,35 @@ function runParse(forceResetOverrides = false) {
 }
 
 function onSlotChange() {
+  const prevMt = ramMtPerSec.value
+  const prevCap = ramCapacityGb.value
+
   applyCascadeConstraints({ keepUserValues: true })
 
   const cpu = selectedCpuDoc.value
   const gpu = primaryGpuDoc.value
   const secGpu = secondaryGpuDoc.value
   const profile = selectedRamProfile.value
-  const cap = Math.max(MIN_RAM_CAPACITY_GB, ramCapacityGb.value)
+  const opts = getCompatibleRamOptions(cpu, profile)
+
+  const resolvedMt = pickClosestOption(opts.mtPerSecOptions, prevMt, opts.defaultMtPerSec)
+  const resolvedCap = Math.max(
+    MIN_RAM_CAPACITY_GB,
+    pickClosestOption(opts.capacitiesGb, prevCap, opts.defaultCapacityGb)
+  )
+
+  ramMtPerSec.value = resolvedMt
+  ddr5MtPerSec.value = resolvedMt
+  ramCapacityGb.value = resolvedCap
+  if (profile) {
+    ramKitLabel.value = `${resolvedCap}GB ${profile.memoryType}-${resolvedMt}`
+  }
 
   const summary = [
     cpu?.name,
     gpu ? `${gpu.name} ${gpu.vramGb}GB` : undefined,
     secGpu ? `2x ${secGpu.name}` : undefined,
-    profile ? `${cap}GB ${profile.memoryType}-${ramMtPerSec.value}` : ramKitLabel.value
+    profile ? `${resolvedCap}GB ${profile.memoryType}-${resolvedMt}` : ramKitLabel.value
   ]
     .filter(Boolean)
     .join(' · ')
@@ -505,10 +550,10 @@ function onSlotChange() {
   res.matchedGpu = gpu
   res.matchedSecondaryGpu = secGpu
   res.matchedRam = profile
-  res.ramGb = cap
+  res.ramGb = resolvedCap
   parsedRig.value = res
 
-  syncFromResult(res, false)
+  syncFromResult(res, false, { preserveRamSelection: true })
 }
 
 function recalculateRamBandwidth(forceFromFormula = false) {

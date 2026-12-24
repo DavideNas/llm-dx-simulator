@@ -24,6 +24,7 @@ export interface InferenceEstimate {
 }
 
 const KV_GB_PER_1K_TOKENS_PER_10B = 0.045
+const MAX_TOTAL_RIG_WATTS = 1600
 
 function finiteOr(value: unknown, fallback: number, min = -Infinity): number {
   const num =
@@ -36,6 +37,10 @@ function finiteOr(value: unknown, fallback: number, min = -Infinity): number {
   return Math.max(min, num)
 }
 
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
 export function useInferenceMath() {
   function estimateInference(
     hardware: HardwareProfile,
@@ -46,14 +51,11 @@ export function useInferenceMath() {
   ): InferenceEstimate {
     const safeCtx = Math.max(512, finiteOr(contextTokens, 4096, 512))
     const safePrompt = Math.max(64, Math.min(finiteOr(promptTokens, 512, 64), safeCtx))
-    const safeMatch = Math.max(0.5, finiteOr(matchMultiplier, 1, 0.5))
+    const safeMatch = clamp(finiteOr(matchMultiplier, 1, 0.5), 0.5, 2)
 
     const paramsB = Math.max(0.5, finiteOr(model.paramsB, 32, 0.5))
     const weightGb = Math.max(0.5, finiteOr(model.weightGb, 16, 0.5))
-    const modelBwEfficiency = Math.max(
-      0.1,
-      Math.min(1.2, finiteOr(model.bandwidthEfficiency, 0.8, 0.1))
-    )
+    const modelBwEfficiency = clamp(finiteOr(model.bandwidthEfficiency, 0.8, 0.1), 0.1, 1.2)
 
     const vramGb = finiteOr(hardware.vramGb, 0, 0)
     const ramGb = Math.max(
@@ -62,7 +64,7 @@ export function useInferenceMath() {
     )
     const vramBandwidthGBs = finiteOr(hardware.vramBandwidthGBs, 0, 0)
     const ramBandwidthGBs = Math.max(1, finiteOr(hardware.ramBandwidthGBs, 64, 1))
-    const baseWatts = finiteOr(hardware.estimatedWatts, 250, 1)
+    const baseWatts = clamp(finiteOr(hardware.estimatedWatts, 250, 1), 1, MAX_TOTAL_RIG_WATTS)
 
     const isDualGpuDiscrete = Boolean(
       hardware.dualGpu?.enabled &&
@@ -76,15 +78,18 @@ export function useInferenceMath() {
     )
     const requiredMemoryGb = Number((weightGb + kvCacheGb).toFixed(2))
 
+    // Nota: hardware.vramGb è trattato come già aggregato per i preset Dual GPU.
     const totalSystemPoolGb =
       hardware.mode === 'unified'
         ? Math.max(ramGb, vramGb)
         : vramGb + ramGb
 
     const fitsInMemory = requiredMemoryGb <= totalSystemPoolGb
+    const poolRatio = clamp(totalSystemPoolGb / Math.max(requiredMemoryGb, 0.1), 0.25, 1)
+
     const vramCapacity = hardware.mode === 'unified' ? totalSystemPoolGb : vramGb
     const vramRatio =
-      vramCapacity > 0 ? Math.min(1, vramCapacity / Math.max(requiredMemoryGb, 0.1)) : 0
+      vramCapacity > 0 ? clamp(vramCapacity / Math.max(requiredMemoryGb, 0.1), 0, 1) : 0
 
     let regime: InferenceRegime
     let baseBandwidthGBs: number
@@ -95,12 +100,12 @@ export function useInferenceMath() {
       regime = 'unified'
       baseBandwidthGBs = ramBandwidthGBs > 0 ? ramBandwidthGBs : vramBandwidthGBs
       regimeEfficiency = 0.72
-      offloadPenalty = fitsInMemory ? 1 : 0.35
+      offloadPenalty = fitsInMemory ? 1 : clamp(0.35 + poolRatio * 0.4, 0.35, 0.85)
     } else if (hardware.mode === 'cpu-only' || vramGb <= 0) {
       regime = 'cpu-only'
       baseBandwidthGBs = ramBandwidthGBs
       regimeEfficiency = 0.58
-      offloadPenalty = fitsInMemory ? 1 : 0.3
+      offloadPenalty = fitsInMemory ? 1 : clamp(0.3 + poolRatio * 0.4, 0.3, 0.8)
     } else if (vramCapacity >= requiredMemoryGb) {
       regime = 'full-vram'
       const dualBoost = isDualGpuDiscrete ? 1.15 : 1
@@ -115,7 +120,14 @@ export function useInferenceMath() {
       baseBandwidthGBs =
         gpuShare * vramBandwidthGBs * dualGpuShareBoost + cpuShare * ramBandwidthGBs
       regimeEfficiency = 0.62
-      offloadPenalty = fitsInMemory ? 0.72 - cpuShare * 0.22 : 0.25
+
+      if (fitsInMemory) {
+        offloadPenalty = clamp(0.74 - cpuShare * 0.24, 0.45, 0.78)
+      } else {
+        // Transizione graduale sotto soglia pool per evitare il crollo secco a 0.25.
+        const baseHybridFactor = clamp(0.72 - cpuShare * 0.22, 0.42, 0.74)
+        offloadPenalty = clamp(baseHybridFactor * (0.45 + poolRatio * 0.55), 0.28, 0.72)
+      }
     }
 
     const rawEffectiveBandwidthGBs =
@@ -131,11 +143,11 @@ export function useInferenceMath() {
       Math.min(bandwidthCap, rawEffectiveBandwidthGBs).toFixed(1)
     )
 
-    const contextPressure = Math.min(1, safeCtx / 128000)
+    const contextPressure = clamp(safeCtx / 128000, 0, 1)
     const kvReadFactor = 0.15 + contextPressure * 0.65
     const bytesPerTokenGb = Math.max(0.5, weightGb + kvCacheGb * kvReadFactor)
     const rawTps = effectiveBandwidthGBs / bytesPerTokenGb
-    const tps = Number(Math.max(0.2, Math.min(240, rawTps)).toFixed(1))
+    const tps = Number(clamp(rawTps, 0.2, 240).toFixed(1))
 
     const prefillFactor =
       regime === 'full-vram'
@@ -148,11 +160,14 @@ export function useInferenceMath() {
 
     const dualPrefillFactor = isDualGpuDiscrete ? 0.9 : 1
     const attentionOverhead = 1 + Math.pow(contextPressure, 1.4) * 1.35
+
+    const overflowSeverity = fitsInMemory ? 0 : clamp(1 - poolRatio, 0, 0.75)
     const memoryThrashMultiplier = fitsInMemory
       ? 1
       : regime === 'hybrid-offload'
-        ? 3.2
-        : 2.6
+        ? 1.4 + overflowSeverity * 2.2
+        : 1.3 + overflowSeverity * 1.7
+
     const modelScale = Math.pow(Math.max(1, paramsB) / 32, 0.85)
 
     const ttftSeconds = Number(
@@ -168,12 +183,19 @@ export function useInferenceMath() {
       regime === 'full-vram'
         ? 0.95
         : regime === 'hybrid-offload'
-          ? 0.88
+          ? fitsInMemory
+            ? 0.84
+            : 0.76
           : regime === 'unified'
             ? 0.72
             : 0.65
-    const contextLoadBoost = 1 + contextPressure * 0.1
-    const estimatedWatts = Math.max(1, Math.round(baseWatts * loadScale * contextLoadBoost))
+
+    const contextLoadBoost = 1 + contextPressure * 0.08
+    const estimatedWatts = clamp(
+      Math.round(baseWatts * loadScale * contextLoadBoost),
+      1,
+      MAX_TOTAL_RIG_WATTS
+    )
 
     const bottleneckReason: BottleneckReason = !fitsInMemory
       ? 'oom'
