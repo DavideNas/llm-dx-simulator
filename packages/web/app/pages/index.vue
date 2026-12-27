@@ -6,7 +6,12 @@ import RigSetupModal from '~/components/RigSetupModal.vue'
 
 import hardwarePresetsJson from '~/data/hardwarePresets.json'
 import type { HardwareProfile } from '~/types/simulator'
-import { loadCustomPresets, type CustomPresetRecord } from '~/utils/customPresets'
+import {
+  deleteCustomPreset,
+  loadCustomPresets,
+  type CustomPresetRecord
+} from '~/utils/customPresets'
+import { isDefaultOnlyPreset, type PresetHardwareEntry } from '~/utils/defaultSetups'
 import {
   PSU_TIER_ORDER,
   PSU_TIERS,
@@ -21,7 +26,9 @@ import {
 const route = useRoute()
 const router = useRouter()
 
-const basePresets = hardwarePresetsJson as HardwareProfile[]
+const basePresets = hardwarePresetsJson as PresetHardwareEntry[]
+const jsonPresetIds = new Set(basePresets.map(p => p.id))
+
 const customPresets = ref<CustomPresetRecord[]>([])
 const isHydrated = ref(false)
 
@@ -36,9 +43,40 @@ const fallbackHardware: CustomPresetRecord = {
   estimatedWatts: 250
 }
 
-const hardwarePresets = computed<CustomPresetRecord[]>(() => {
-  const combined = [...customPresets.value, ...basePresets]
+const ALLOWED_PRICE_HOSTS = new Set([
+  'www.idealo.it',
+  'idealo.it',
+  'geizhals.de',
+  'www.geizhals.de',
+  'www.trovaprezzi.it',
+  'trovaprezzi.it'
+])
+
+function safeExternalUrl(rawUrl: string | undefined): string {
+  if (!rawUrl) return '#top'
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol !== 'https:') return '#top'
+    const host = parsed.hostname.toLowerCase()
+    return ALLOWED_PRICE_HOSTS.has(host) ? parsed.toString() : '#top'
+  } catch {
+    return '#top'
+  }
+}
+
+// Lookup completo (include JSON e default-only per query URL, link e modale)
+const allHardwarePresets = computed<CustomPresetRecord[]>(() => {
+  const combined: CustomPresetRecord[] = [...customPresets.value, ...basePresets]
   return combined.length ? combined : [fallbackHardware]
+})
+
+// Tendina A/B: mostra tutti i custom (anche Mac/Laptop/Edge) ed esclude i preset base del JSON
+const selectableHardwarePresets = computed<CustomPresetRecord[]>(() => {
+  const customOnly = customPresets.value.filter(p => !jsonPresetIds.has(p.id))
+  if (customOnly.length) return customOnly
+
+  const nonDefaultBase = basePresets.filter(p => !isDefaultOnlyPreset(p))
+  return nonDefaultBase.length ? nonDefaultBase : allHardwarePresets.value
 })
 
 const regimeLabel: Record<string, string> = {
@@ -68,16 +106,19 @@ export function planOffload(vramGb: number, weightGb: number) {
 const psuTier = ref<PsuTier>(normalizePsuTier(route.query.psu, 'gold'))
 const priceAggregator = ref<PriceAggregator>('idealo')
 
+const initialFallbackId =
+  selectableHardwarePresets.value[0]?.id ?? allHardwarePresets.value[0]?.id ?? fallbackHardware.id
+
 const hwAId = ref<string>(
-  typeof route.query.a === 'string' && basePresets.some(h => h.id === route.query.a)
+  typeof route.query.a === 'string' && allHardwarePresets.value.some(h => h.id === route.query.a)
     ? route.query.a
-    : basePresets[0]?.id ?? fallbackHardware.id
+    : initialFallbackId
 )
 
 const hwBId = ref<string>(
-  typeof route.query.b === 'string' && basePresets.some(h => h.id === route.query.b)
+  typeof route.query.b === 'string' && allHardwarePresets.value.some(h => h.id === route.query.b)
     ? route.query.b
-    : basePresets[2]?.id ?? basePresets[0]?.id ?? fallbackHardware.id
+    : selectableHardwarePresets.value[1]?.id ?? initialFallbackId
 )
 
 const modelId = ref<string>(
@@ -89,6 +130,17 @@ const modelId = ref<string>(
 const activeModel = computed(
   () => modelPresets.find(m => m.id === modelId.value) ?? modelPresets[0]
 )
+
+const modelMetaBadge = computed(() => {
+  const m = activeModel.value
+  if (!m) return ''
+  const parts: string[] = []
+  if (m.quantization) parts.push(m.quantization)
+  if (m.architecture === 'moe' && typeof m.paramsActiveB === 'number' && m.paramsActiveB < m.paramsB) {
+    parts.push(`${m.paramsActiveB}B attivi`)
+  }
+  return parts.join(' · ')
+})
 
 const maxContextForModel = computed(() => {
   const raw = activeModel.value?.maxContextTokens
@@ -119,11 +171,22 @@ const contextTokens = ref<number>(
 const promptTokens = ref<number>(512)
 
 const hwA = computed<CustomPresetRecord>(
-  () => hardwarePresets.value.find(h => h.id === hwAId.value) ?? hardwarePresets.value[0] ?? fallbackHardware
+  () => allHardwarePresets.value.find(h => h.id === hwAId.value) ?? selectableHardwarePresets.value[0] ?? fallbackHardware
 )
 const hwB = computed<CustomPresetRecord>(
-  () => hardwarePresets.value.find(h => h.id === hwBId.value) ?? hardwarePresets.value[0] ?? fallbackHardware
+  () => allHardwarePresets.value.find(h => h.id === hwBId.value) ?? selectableHardwarePresets.value[0] ?? fallbackHardware
 )
+
+function buildLaneOptions(activeHw: CustomPresetRecord): CustomPresetRecord[] {
+  const list = selectableHardwarePresets.value
+  if (!activeHw || list.some(item => item.id === activeHw.id)) {
+    return list
+  }
+  return [activeHw, ...list]
+}
+
+const optionsForLaneA = computed(() => buildLaneOptions(hwA.value))
+const optionsForLaneB = computed(() => buildLaneOptions(hwB.value))
 
 const { estimateInference } = useInferenceMath()
 
@@ -155,8 +218,18 @@ const anyLaneUsesAtxPsu = computed(() =>
   Boolean(estA.value?.usesAtxPsu || estB.value?.usesAtxPsu)
 )
 
-const linksA = computed(() => getHardwareComponentLinks(hwA.value, priceAggregator.value))
-const linksB = computed(() => getHardwareComponentLinks(hwB.value, priceAggregator.value))
+const linksA = computed(() =>
+  getHardwareComponentLinks(hwA.value, priceAggregator.value).map(item => ({
+    ...item,
+    url: safeExternalUrl(item.url)
+  }))
+)
+const linksB = computed(() =>
+  getHardwareComponentLinks(hwB.value, priceAggregator.value).map(item => ({
+    ...item,
+    url: safeExternalUrl(item.url)
+  }))
+)
 
 function poolGbFor(hw: CustomPresetRecord | undefined): number {
   if (!hw) return 0
@@ -198,11 +271,54 @@ function openEditModalFor(lane: 'a' | 'b') {
   isRigModalOpen.value = true
 }
 
+function confirmDeletePreset(presetName: string): boolean {
+  if (!import.meta.client || typeof window.confirm !== 'function') return true
+  try {
+    return window.confirm(`Eliminare il rig "${presetName}"?`)
+  } catch {
+    return true
+  }
+}
+
+function deletePresetFor(lane: 'a' | 'b') {
+  const current = lane === 'a' ? hwA.value : hwB.value
+  if (!current?.isCustom) return
+
+  if (!confirmDeletePreset(current.name)) {
+    return
+  }
+
+  try {
+    customPresets.value = deleteCustomPreset(current.id)
+  } catch {
+    customPresets.value = customPresets.value.filter(item => item.id !== current.id)
+  }
+
+  const fallbackPool = selectableHardwarePresets.value
+  const otherLaneId = lane === 'a' ? hwBId.value : hwAId.value
+  const nextId =
+    fallbackPool.find(item => item.id !== current.id && item.id !== otherLaneId)?.id ??
+    fallbackPool[0]?.id ??
+    allHardwarePresets.value[0]?.id ??
+    fallbackHardware.id
+
+  if (lane === 'a') {
+    hwAId.value = nextId
+  } else {
+    hwBId.value = nextId
+  }
+
+  if (editingPreset.value?.id === current.id) {
+    editingPreset.value = null
+    isRigModalOpen.value = false
+  }
+}
+
 function onProfileCreated(profile: HardwareProfile, lane: 'a' | 'b') {
   customPresets.value = loadCustomPresets()
-  const targetId = customPresets.value.some(p => p.id === profile.id)
+  const targetId = allHardwarePresets.value.some(p => p.id === profile.id)
     ? profile.id
-    : customPresets.value[0]?.id ?? profile.id
+    : selectableHardwarePresets.value[0]?.id ?? profile.id
 
   if (lane === 'a') {
     hwAId.value = targetId
@@ -229,18 +345,23 @@ function syncLaneIdsFromQuery() {
   const queryA = typeof route.query.a === 'string' ? route.query.a : ''
   const queryB = typeof route.query.b === 'string' ? route.query.b : ''
 
-  if (queryA && hardwarePresets.value.some(h => h.id === queryA)) {
+  if (queryA && allHardwarePresets.value.some(h => h.id === queryA)) {
     hwAId.value = queryA
+  } else if (!allHardwarePresets.value.some(h => h.id === hwAId.value)) {
+    hwAId.value = selectableHardwarePresets.value[0]?.id ?? allHardwarePresets.value[0]?.id ?? fallbackHardware.id
   }
-  if (queryB && hardwarePresets.value.some(h => h.id === queryB)) {
+
+  if (queryB && allHardwarePresets.value.some(h => h.id === queryB)) {
     hwBId.value = queryB
+  } else if (!allHardwarePresets.value.some(h => h.id === hwBId.value)) {
+    hwBId.value = selectableHardwarePresets.value[1]?.id ?? selectableHardwarePresets.value[0]?.id ?? hwAId.value
   }
+
   if (typeof route.query.psu === 'string') {
     psuTier.value = normalizePsuTier(route.query.psu, 'gold')
   }
 }
 
-// Quando si cambia modello, riadatta contextTokens se supera il max nativo.
 watch(maxContextForModel, (maxCtx) => {
   if (contextTokens.value > maxCtx) {
     const valid = contextOptions.value
@@ -276,12 +397,12 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
   ) {
     return
   }
-  router.replace({ query: nextQuery })
+  router.replace({ query: nextQuery }).catch(() => {})
 })
 </script>
 
 <template>
-  <div class="min-h-screen bg-slate-950 text-slate-100">
+  <div id="top" class="min-h-screen bg-slate-950 text-slate-100">
     <!-- Top Control Bar -->
     <header class="sticky top-0 z-20 border-b border-slate-800 bg-slate-900/80 backdrop-blur">
       <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3">
@@ -311,6 +432,12 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
                 </option>
               </optgroup>
             </select>
+            <span
+              v-if="modelMetaBadge"
+              class="hidden rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-300 xl:inline-block"
+            >
+              {{ modelMetaBadge }}
+            </span>
           </label>
 
           <label
@@ -394,7 +521,7 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
               v-model="hwAId"
               class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-sm text-white"
             >
-              <option v-for="hw in hardwarePresets" :key="hw.id" :value="hw.id">
+              <option v-for="hw in optionsForLaneA" :key="hw.id" :value="hw.id">
                 {{ hw.isCustom ? `★ ${hw.name}` : hw.name }}
               </option>
             </select>
@@ -410,15 +537,24 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
             >
               2x GPU
             </span>
-            <button
-              v-if="hwA?.isCustom"
-              type="button"
-              class="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-200 hover:border-sky-500 hover:text-white"
-              title="Modifica configurazione custom"
-              @click="openEditModalFor('a')"
-            >
-              ✎
-            </button>
+            <div v-if="hwA?.isCustom" class="flex items-center gap-1">
+              <button
+                type="button"
+                class="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-200 hover:border-sky-500 hover:text-white"
+                title="Modifica configurazione custom"
+                @click="openEditModalFor('a')"
+              >
+                ✎
+              </button>
+              <button
+                type="button"
+                class="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-300 hover:border-rose-500 hover:text-rose-300"
+                title="Elimina configurazione custom"
+                @click="deletePresetFor('a')"
+              >
+                🗑
+              </button>
+            </div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <span
@@ -492,7 +628,8 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
               <a
                 :href="item.url"
                 target="_blank"
-                rel="noopener noreferrer"
+                rel="noopener noreferrer nofollow"
+                referrerpolicy="no-referrer"
                 class="shrink-0 text-[11px] text-sky-400 hover:underline"
               >
                 Cerca →
@@ -511,7 +648,7 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
               v-model="hwBId"
               class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-sm text-white"
             >
-              <option v-for="hw in hardwarePresets" :key="hw.id" :value="hw.id">
+              <option v-for="hw in optionsForLaneB" :key="hw.id" :value="hw.id">
                 {{ hw.isCustom ? `★ ${hw.name}` : hw.name }}
               </option>
             </select>
@@ -527,15 +664,24 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
             >
               2x GPU
             </span>
-            <button
-              v-if="hwB?.isCustom"
-              type="button"
-              class="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-200 hover:border-amber-500 hover:text-white"
-              title="Modifica configurazione custom"
-              @click="openEditModalFor('b')"
-            >
-              ✎
-            </button>
+            <div v-if="hwB?.isCustom" class="flex items-center gap-1">
+              <button
+                type="button"
+                class="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-200 hover:border-amber-500 hover:text-white"
+                title="Modifica configurazione custom"
+                @click="openEditModalFor('b')"
+              >
+                ✎
+              </button>
+              <button
+                type="button"
+                class="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-300 hover:border-rose-500 hover:text-rose-300"
+                title="Elimina configurazione custom"
+                @click="deletePresetFor('b')"
+              >
+                🗑
+              </button>
+            </div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <span
@@ -609,7 +755,8 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
               <a
                 :href="item.url"
                 target="_blank"
-                rel="noopener noreferrer"
+                rel="noopener noreferrer nofollow"
+                referrerpolicy="no-referrer"
                 class="shrink-0 text-[11px] text-amber-400 hover:underline"
               >
                 Cerca →

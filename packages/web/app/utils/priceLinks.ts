@@ -48,6 +48,24 @@ function inferRamType(hw: HardwareProfile): string {
   return 'DDR4'
 }
 
+function buildSingleSystemQuery(hw: HardwareProfile): string {
+  const cleanName = hw.name.replace(/^★\s*/, '').trim()
+  const looksLikeDesktopRig =
+    /\b(9950x|9800x3d|14900k|285k|5090|4090)\b/i.test(cleanName) &&
+    cleanName.includes('+')
+
+  if (hw.category === 'laptop' && looksLikeDesktopRig) {
+    return (
+      [hw.components?.cpu, hw.components?.gpu, 'laptop']
+        .filter(Boolean)
+        .join(' ')
+        .trim() || cleanName
+    )
+  }
+
+  return cleanName
+}
+
 export function getHardwareComponentLinks(
   hw: HardwareProfile | undefined,
   aggregator: PriceAggregator = 'idealo'
@@ -58,23 +76,32 @@ export function getHardwareComponentLinks(
     hw.mode === 'cpu-only' || /raspberry\s*pi/i.test(hw.name)
 
   if (isEdgeSbc) {
+    const query = hw.name.replace(/^★\s*/, '').trim()
     return [
       {
         role: 'SBC',
         label: hw.name,
-        query: hw.name,
-        url: buildAggregatorUrl(hw.name, aggregator)
+        query,
+        url: buildAggregatorUrl(query, aggregator)
       }
     ]
   }
 
-  if (hw.mode === 'unified') {
+  const isSingleSystem =
+    hw.mode === 'unified' ||
+    hw.category === 'laptop' ||
+    hw.category === 'mac' ||
+    hw.category === 'macbook' ||
+    hw.category === 'mini'
+
+  if (isSingleSystem) {
+    const query = buildSingleSystemQuery(hw)
     return [
       {
         role: 'System',
         label: hw.name,
-        query: hw.name,
-        url: buildAggregatorUrl(hw.name, aggregator)
+        query,
+        url: buildAggregatorUrl(query, aggregator)
       }
     ]
   }

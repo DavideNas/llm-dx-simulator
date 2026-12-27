@@ -10,16 +10,6 @@
     "estimatedWatts": 160
   },
   {
-    "id": "mac-studio-m4-max-128",
-    "name": "Mac Studio M4 Max 128GB",
-    "mode": "unified",
-    "vramGb": 128,
-    "vramBandwidthGBs": 546,
-    "ramGb": 128,
-    "ramBandwidthGBs": 546,
-    "estimatedWatts": 140
-  },
-  {
     "id": "strix-halo-128",
     "name": "Ryzen AI Max+ 395 128GB",
     "mode": "unified",
@@ -30,33 +20,52 @@
     "estimatedWatts": 120
   },
   {
-    "id": "rpi-5-8gb",
-    "name": "Raspberry Pi 5 (8GB)",
+    "id": "rpi-5-16gb-default",
+    "name": "Raspberry Pi 5 (16GB · Edge)",
+    "category": "mini",
     "mode": "cpu-only",
+    "cpuId": "ryzen-ai-9-hx-370",
+    "gpuId": null,
+    "ramId": "ram-lpddr5-unified",
+    "ramGb": 16,
+    "mtPerSec": 6400,
     "vramGb": 0,
     "vramBandwidthGBs": 0,
-    "ramGb": 8,
-    "ramBandwidthGBs": 11.2,
-    "estimatedWatts": 11
+    "ramBandwidthGBs": 34,
+    "estimatedWatts": 12,
+    "lockParts": true,
+    "note": "Profilo indicativo CPU/RAM per edge/router; se non mappato in cpus.json resta vincolato al JSON."
   },
   {
-    "id": "rpi-5-4gb",
-    "name": "Raspberry Pi 5 (4GB)",
-    "mode": "cpu-only",
+    "id": "strix-halo-128gb-default",
+    "name": "Mini AI 128GB (Ryzen AI Max+ 395)",
+    "category": "mini",
+    "mode": "unified",
+    "cpuId": "ryzen-ai-max-plus-395",
+    "gpuId": "radeon-8060s-unified",
+    "ramId": "ram-lpddr5x-unified",
+    "ramGb": 128,
+    "mtPerSec": 8000,
     "vramGb": 0,
     "vramBandwidthGBs": 0,
-    "ramGb": 4,
-    "ramBandwidthGBs": 11.2,
-    "estimatedWatts": 10
+    "ramBandwidthGBs": 256,
+    "estimatedWatts": 120,
+    "lockParts": false
   },
   {
-    "id": "rpi-4-4gb",
-    "name": "Raspberry Pi 4 (4GB)",
-    "mode": "cpu-only",
+    "id": "dgx-spark-gb10-default",
+    "name": "Mini AI GB10 (128GB Unified)",
+    "category": "mini",
+    "mode": "unified",
+    "cpuId": "nvidia-gb10",
+    "gpuId": "nvidia-gb10-unified",
+    "ramId": "ram-lpddr5x-unified",
+    "ramGb": 128,
+    "mtPerSec": 8533,
     "vramGb": 0,
     "vramBandwidthGBs": 0,
-    "ramGb": 4,
-    "ramBandwidthGBs": 5.7,
-    "estimatedWatts": 7
+    "ramBandwidthGBs": 273,
+    "estimatedWatts": 140,
+    "lockParts": true
   }
 ]

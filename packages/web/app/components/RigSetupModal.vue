@@ -16,6 +16,10 @@ import {
   type RamDoc,
   type RigCategory
 } from '~/utils/hardwareDb'
+import {
+  getDefaultSetupsByCategory,
+  type ResolvedDefaultSetup
+} from '~/utils/defaultSetups'
 import { buildHardwareProfileFromRig, parseAndResolveRig, type ParsedRigResult } from '~/utils/rigResolver'
 import { deriveTelemetryFromRig, type DerivedTelemetry } from '~/utils/rigTelemetry'
 import {
@@ -57,6 +61,10 @@ const showPaste = ref(false)
 const showAdvanced = ref(false)
 
 const activeCategory = ref<RigCategory>('pc')
+const selectedDefaultSetupId = ref('')
+const isPartsLocked = ref(false)
+const allowEdgeRamSelection = ref(false)
+const edgeRamCapacityOptions = ref<number[]>([])
 
 const rigInput = ref(
   "ASUS-AI-AGENT e' un PC desktop equipaggiato con processore , 32GB di memoria DDR5, SSD da 1TB e scheda video NVIDIA GeForce RTX 5060 Ti 16GB GDDR7. Bluetooth 5.3 e Wi-Fi 6E"
@@ -141,6 +149,48 @@ function inferCategoryFromCpu(cpu: CpuDoc | undefined): RigCategory {
   return cpu.categories[0]
 }
 
+function isAppleOrUnifiedGpu(gpu: GpuDoc): boolean {
+  const lower = gpu.name.toLowerCase()
+  return (
+    gpu.vendor === 'apple' ||
+    lower.startsWith('apple ') ||
+    gpu.memoryType === 'UNIFIED' ||
+    Boolean(gpu.unified)
+  )
+}
+
+const availableDefaultSetups = computed<ResolvedDefaultSetup[]>(() =>
+  getDefaultSetupsByCategory(activeCategory.value)
+)
+
+const activeDefaultSetup = computed<ResolvedDefaultSetup | undefined>(() =>
+  availableDefaultSetups.value.find(item => item.definition.id === selectedDefaultSetupId.value)
+)
+
+const isRamLocked = computed<boolean>(
+  () => isPartsLocked.value && !allowEdgeRamSelection.value
+)
+
+const minRamCapacity = computed<number>(() =>
+  allowEdgeRamSelection.value ? 1 : MIN_RAM_CAPACITY_GB
+)
+
+const activeDefaultCpuLabel = computed(() => {
+  const item = activeDefaultSetup.value
+  if (!item) return 'Non rilevata (stima host)'
+  return item.cpuName || item.profile.components?.cpu || item.definition.name
+})
+
+const activeDefaultGpuLabel = computed(() => {
+  const item = activeDefaultSetup.value
+  if (!item) return 'Seleziona GPU'
+  return (
+    item.gpuName ||
+    item.profile.components?.gpu ||
+    (item.definition.mode === 'cpu-only' ? 'Nessuna (CPU/Edge)' : 'Integrata / Unificata')
+  )
+})
+
 const filteredCpus = computed<CpuDocWithWatts[]>(() =>
   CPU_DOCS.filter(c => !c.categories?.length || c.categories.includes(activeCategory.value))
 )
@@ -151,9 +201,16 @@ const selectedCpuDoc = computed<CpuDocWithWatts | undefined>(() =>
 
 const selectedCpuWatts = computed<number | null>(() => readCpuWatts(selectedCpuDoc.value))
 
-const compatibleGpus = computed<GpuDoc[]>(() =>
-  getCompatibleGpus(selectedCpuDoc.value, GPU_DOCS, activeCategory.value)
-)
+const compatibleGpus = computed<GpuDoc[]>(() => {
+  const list = getCompatibleGpus(selectedCpuDoc.value, GPU_DOCS, activeCategory.value)
+  if (
+    (activeCategory.value === 'laptop' || activeCategory.value === 'pc') &&
+    selectedCpuDoc.value?.topology !== 'unified'
+  ) {
+    return list.filter(g => !isAppleOrUnifiedGpu(g))
+  }
+  return list
+})
 
 const dualGpuAllowed = computed<boolean>(() =>
   canEnableDualGpu(selectedCpuDoc.value, activeCategory.value)
@@ -173,9 +230,23 @@ const selectedRamProfile = computed<RamDoc | undefined>(() =>
   RAM_DOCS.find(r => r.id === selectedRamProfileId.value) ?? compatibleRamProfiles.value[0]
 )
 
-const compatibleRamOptions = computed(() =>
-  getCompatibleRamOptions(selectedCpuDoc.value, selectedRamProfile.value)
-)
+const compatibleRamOptions = computed(() => {
+  const base = getCompatibleRamOptions(selectedCpuDoc.value, selectedRamProfile.value)
+  if (!allowEdgeRamSelection.value || !edgeRamCapacityOptions.value.length) {
+    return base
+  }
+  const mergedCapacities = Array.from(
+    new Set([...edgeRamCapacityOptions.value, ...base.capacitiesGb])
+  ).sort((a, b) => a - b)
+
+  return {
+    ...base,
+    capacitiesGb: mergedCapacities,
+    defaultCapacityGb: edgeRamCapacityOptions.value.includes(base.defaultCapacityGb)
+      ? base.defaultCapacityGb
+      : edgeRamCapacityOptions.value[0]
+  }
+})
 
 const primaryGpuDoc = computed<GpuDoc | undefined>(() =>
   GPU_DOCS.find(g => g.id === selectedGpuId.value)
@@ -201,6 +272,9 @@ const rigUsesAtxPsu = computed(() =>
 )
 
 function isUnifiedContext(res: ParsedRigResult | null): boolean {
+  if (activeCategory.value === 'laptop' || activeCategory.value === 'pc') {
+    return selectedCpuDoc.value?.topology === 'unified'
+  }
   return Boolean(
     mode.value === 'unified' ||
     res?.matchedCpu?.topology === 'unified' ||
@@ -227,7 +301,7 @@ function applyCascadeConstraints(options?: { keepUserValues?: boolean }) {
 
   const gpus = compatibleGpus.value
   if (gpus.length && (!selectedGpuId.value || !gpus.some(g => g.id === selectedGpuId.value))) {
-    selectedGpuId.value = gpus[0].id
+    selectedGpuId.value = isPartsLocked.value ? '' : gpus[0].id
   } else if (!gpus.length) {
     selectedGpuId.value = ''
   }
@@ -248,8 +322,20 @@ function applyCascadeConstraints(options?: { keepUserValues?: boolean }) {
     const validProfile = profiles.find(p => p.id === selectedRamProfileId.value) ?? profiles[0]
     selectedRamProfileId.value = validProfile.id
 
-    const opts = getCompatibleRamOptions(cpu, validProfile)
-    if (keep) {
+    const opts = compatibleRamOptions.value
+    if (isRamLocked.value) {
+      ddr5MtPerSec.value = ramMtPerSec.value
+      ramKitLabel.value = `${ramCapacityGb.value}GB ${validProfile.memoryType}-${ramMtPerSec.value}`
+    } else if (allowEdgeRamSelection.value) {
+      ramCapacityGb.value = pickClosestOption(
+        opts.capacitiesGb,
+        ramCapacityGb.value,
+        opts.defaultCapacityGb
+      )
+      ramGb.value = ramCapacityGb.value
+      ddr5MtPerSec.value = ramMtPerSec.value
+      ramKitLabel.value = `${ramCapacityGb.value}GB ${validProfile.memoryType}-${ramMtPerSec.value}`
+    } else if (keep) {
       ramMtPerSec.value = pickClosestOption(
         opts.mtPerSecOptions,
         ramMtPerSec.value,
@@ -259,21 +345,81 @@ function applyCascadeConstraints(options?: { keepUserValues?: boolean }) {
         MIN_RAM_CAPACITY_GB,
         pickClosestOption(opts.capacitiesGb, ramCapacityGb.value, opts.defaultCapacityGb)
       )
+      ddr5MtPerSec.value = ramMtPerSec.value
+      ramKitLabel.value = `${ramCapacityGb.value}GB ${validProfile.memoryType}-${ramMtPerSec.value}`
     } else {
       ramMtPerSec.value = opts.defaultMtPerSec
       ramCapacityGb.value = Math.max(MIN_RAM_CAPACITY_GB, opts.defaultCapacityGb)
+      ddr5MtPerSec.value = ramMtPerSec.value
+      ramKitLabel.value = `${ramCapacityGb.value}GB ${validProfile.memoryType}-${ramMtPerSec.value}`
     }
-
-    ddr5MtPerSec.value = ramMtPerSec.value
-    ramKitLabel.value = `${ramCapacityGb.value}GB ${validProfile.memoryType}-${ramMtPerSec.value}`
   } else {
     selectedRamProfileId.value = ''
-    ramCapacityGb.value = Math.max(MIN_RAM_CAPACITY_GB, ramCapacityGb.value)
+    if (!isRamLocked.value) {
+      ramCapacityGb.value = Math.max(minRamCapacity.value, ramCapacityGb.value)
+    }
   }
 
   if (cpu?.channelsMax) {
     ramChannels.value = Math.min(ramChannels.value || cpu.channelsMax, cpu.channelsMax)
   }
+}
+
+function applyDefaultSetup(setupId: string) {
+  selectedDefaultSetupId.value = setupId
+  const item = availableDefaultSetups.value.find(entry => entry.definition.id === setupId)
+  if (!item) {
+    isPartsLocked.value = false
+    allowEdgeRamSelection.value = false
+    edgeRamCapacityOptions.value = []
+    return
+  }
+
+  const def = item.definition
+  activeCategory.value = def.category
+  isPartsLocked.value = item.locked
+  allowEdgeRamSelection.value = item.allowRamVariantSelection
+  edgeRamCapacityOptions.value = item.ramCapacityOptions
+  conflictPreset.value = null
+
+  selectedCpuId.value = def.cpuId && CPU_DOCS.some(c => c.id === def.cpuId) ? def.cpuId : ''
+  selectedGpuId.value = def.gpuId && GPU_DOCS.some(g => g.id === def.gpuId) ? def.gpuId : ''
+  dualGpuEnabled.value = false
+  selectedSecondaryGpuId.value = ''
+
+  const matchedRam = def.ramId ? RAM_DOCS.find(r => r.id === def.ramId) : undefined
+  selectedRamProfileId.value = matchedRam?.id ?? compatibleRamProfiles.value[0]?.id ?? ''
+  ramCapacityGb.value = Math.max(1, def.ramGb)
+  ramMtPerSec.value = def.mtPerSec ?? matchedRam?.defaultMtPerSec ?? 6400
+  ddr5MtPerSec.value = ramMtPerSec.value
+  ramKitLabel.value = `${ramCapacityGb.value}GB ${matchedRam?.memoryType ?? 'LPDDR5'}-${ramMtPerSec.value}`
+
+  name.value = def.name
+  mode.value = def.mode
+  vramGb.value = item.profile.vramGb
+  vramBandwidthGBs.value = item.profile.vramBandwidthGBs
+  ramGb.value = item.profile.ramGb
+  ramBandwidthGBs.value = item.profile.ramBandwidthGBs
+  estimatedWatts.value = item.profile.estimatedWatts
+
+  manualOverrides.value = {
+    name: true,
+    mode: true,
+    vramGb: item.locked || !def.gpuId,
+    vramBandwidthGBs: item.locked || !def.gpuId,
+    ramGb: item.locked && !item.allowRamVariantSelection,
+    ramBandwidthGBs: item.locked,
+    ddr5MtPerSec: item.locked,
+    estimatedWatts: true
+  }
+
+  const res = parseAndResolveRig(def.name)
+  res.category = def.category
+  res.matchedCpu = CPU_DOCS.find(c => c.id === selectedCpuId.value)
+  res.matchedGpu = GPU_DOCS.find(g => g.id === selectedGpuId.value)
+  res.matchedRam = matchedRam
+  res.ramGb = ramCapacityGb.value
+  parsedRig.value = res
 }
 
 function syncFromResult(
@@ -320,7 +466,7 @@ function syncFromResult(
       const validCaps = compatibleRamOptions.value.capacitiesGb
       const clampedCap = validCaps.includes(res.ramGb)
         ? res.ramGb
-        : Math.max(MIN_RAM_CAPACITY_GB, compatibleRamOptions.value.defaultCapacityGb)
+        : Math.max(minRamCapacity.value, compatibleRamOptions.value.defaultCapacityGb)
       ramCapacityGb.value = clampedCap
     }
 
@@ -333,7 +479,9 @@ function syncFromResult(
     ? mode.value
     : isUnifiedContext(res)
       ? 'unified'
-      : undefined
+      : activeCategory.value === 'laptop'
+        ? 'hybrid-offload'
+        : undefined
 
   const activeSecondaryGpu = secondaryGpuDoc.value ?? null
 
@@ -355,10 +503,14 @@ function syncFromResult(
     ? computeDualGpuVramBandwidth(gpu1, activeSecondaryGpu, telemetry.vramBandwidthGBs)
     : sanitizeNumber(gpu1?.bandwidthGBs, telemetry.vramBandwidthGBs, 0)
 
-  const resolvedRamGb = Math.max(
-    MIN_RAM_CAPACITY_GB,
-    sanitizeNumber(ramCapacityGb.value || telemetry.ramGb, 32, MIN_RAM_CAPACITY_GB)
-  )
+  const resolvedRamGb = allowEdgeRamSelection.value
+    ? Math.max(1, sanitizeNumber(ramCapacityGb.value, ramGb.value, 1))
+    : isPartsLocked.value
+      ? Math.max(1, ramGb.value)
+      : Math.max(
+          MIN_RAM_CAPACITY_GB,
+          sanitizeNumber(ramCapacityGb.value || telemetry.ramGb, 32, MIN_RAM_CAPACITY_GB)
+        )
   const resolvedRamBw = sanitizeNumber(telemetry.ramBandwidthGBs, 89.6, 1)
 
   if (!manualOverrides.value.name) name.value = telemetry.name
@@ -375,10 +527,24 @@ function syncFromResult(
 function selectCategory(cat: RigCategory) {
   if (activeCategory.value === cat) return
   activeCategory.value = cat
+  selectedDefaultSetupId.value = ''
+  isPartsLocked.value = false
+  allowEdgeRamSelection.value = false
+  edgeRamCapacityOptions.value = []
+
+  if ((cat === 'laptop' || cat === 'pc') && mode.value === 'unified') {
+    mode.value = cat === 'laptop' ? 'hybrid-offload' : 'dedicated'
+    manualOverrides.value.mode = false
+  }
 
   const cpusInCat = CPU_DOCS.filter(c => !c.categories?.length || c.categories.includes(cat))
   if (!cpusInCat.some(c => c.id === selectedCpuId.value)) {
     selectedCpuId.value = cpusInCat[0]?.id ?? ''
+  }
+
+  const currentGpu = GPU_DOCS.find(g => g.id === selectedGpuId.value)
+  if (currentGpu && (cat === 'laptop' || cat === 'pc') && isAppleOrUnifiedGpu(currentGpu)) {
+    selectedGpuId.value = ''
   }
 
   if (cat !== 'pc') {
@@ -410,20 +576,23 @@ function onRamSelectionChange() {
   const profile = selectedRamProfile.value
   const opts = compatibleRamOptions.value
   if (profile) {
-    ramMtPerSec.value = pickClosestOption(
-      opts.mtPerSecOptions,
-      ramMtPerSec.value,
-      opts.defaultMtPerSec
-    )
+    if (!isRamLocked.value) {
+      ramMtPerSec.value = pickClosestOption(
+        opts.mtPerSecOptions,
+        ramMtPerSec.value,
+        opts.defaultMtPerSec
+      )
+    }
     ramCapacityGb.value = Math.max(
-      MIN_RAM_CAPACITY_GB,
+      minRamCapacity.value,
       pickClosestOption(opts.capacitiesGb, ramCapacityGb.value, opts.defaultCapacityGb)
     )
+    ramGb.value = ramCapacityGb.value
     ddr5MtPerSec.value = ramMtPerSec.value
     ramKitLabel.value = `${ramCapacityGb.value}GB ${profile.memoryType}-${ramMtPerSec.value}`
   }
   manualOverrides.value.ddr5MtPerSec = true
-  manualOverrides.value.ramGb = false
+  manualOverrides.value.ramGb = allowEdgeRamSelection.value
   recalculateRamBandwidth(true)
 }
 
@@ -431,14 +600,30 @@ function hydrateFromPreset(preset: CustomPresetRecord) {
   const fallbackTelemetry = deriveTelemetryFromRig(parseAndResolveRig(preset.name || 'Custom Rig'))
 
   editingId.value = preset.isCustom ? preset.id : null
+  selectedDefaultSetupId.value = ''
+  isPartsLocked.value = false
+  allowEdgeRamSelection.value = false
+  edgeRamCapacityOptions.value = []
   name.value = preset.name || fallbackTelemetry.name
-  mode.value = preset.mode ?? fallbackTelemetry.mode
+
+  const d = preset.draft
+  const matchedCpu = CPU_DOCS.find(c => c.id === (d?.cpuId ?? ''))
+  const resolvedCategory = d?.category ?? preset.category ?? inferCategoryFromCpu(matchedCpu)
+  activeCategory.value = resolvedCategory
+
+  const rawMode = preset.mode ?? fallbackTelemetry.mode
+  mode.value =
+    (resolvedCategory === 'laptop' || resolvedCategory === 'pc') &&
+    rawMode === 'unified' &&
+    matchedCpu?.topology !== 'unified'
+      ? resolvedCategory === 'laptop'
+        ? 'hybrid-offload'
+        : 'dedicated'
+      : rawMode
+
   vramGb.value = sanitizeNumber(preset.vramGb, fallbackTelemetry.vramGb, 0)
   vramBandwidthGBs.value = sanitizeNumber(preset.vramBandwidthGBs, fallbackTelemetry.vramBandwidthGBs, 0)
-  ramGb.value = Math.max(
-    MIN_RAM_CAPACITY_GB,
-    sanitizeNumber(preset.ramGb, fallbackTelemetry.ramGb, MIN_RAM_CAPACITY_GB)
-  )
+  ramGb.value = Math.max(1, sanitizeNumber(preset.ramGb, fallbackTelemetry.ramGb, 1))
   ramBandwidthGBs.value = sanitizeNumber(preset.ramBandwidthGBs, fallbackTelemetry.ramBandwidthGBs, 1)
 
   const hasValidWatts =
@@ -449,23 +634,31 @@ function hydrateFromPreset(preset: CustomPresetRecord) {
     ? Math.round(preset.estimatedWatts)
     : fallbackTelemetry.estimatedWatts
 
-  const d = preset.draft
   rigInput.value = d?.rawInput || preset.name
   selectedCpuId.value = d?.cpuId ?? ''
   selectedGpuId.value = d?.gpuId ?? ''
 
-  const matchedCpu = CPU_DOCS.find(c => c.id === selectedCpuId.value)
-  activeCategory.value = d?.category ?? preset.category ?? inferCategoryFromCpu(matchedCpu)
+  const matchedDefault = getDefaultSetupsByCategory(activeCategory.value).find(
+    item =>
+      item.definition.name === preset.name ||
+      item.definition.id === preset.id ||
+      (item.definition.mode === 'cpu-only' &&
+        preset.mode === 'cpu-only' &&
+        /raspberry|rpi/i.test(preset.name))
+  )
+  if (matchedDefault) {
+    selectedDefaultSetupId.value = matchedDefault.definition.id
+    isPartsLocked.value = matchedDefault.locked
+    allowEdgeRamSelection.value = matchedDefault.allowRamVariantSelection
+    edgeRamCapacityOptions.value = matchedDefault.ramCapacityOptions
+  }
 
   const savedSecondaryId = preset.dualGpu?.secondaryGpuId ?? d?.secondaryGpuId ?? ''
   const wantsDualGpu = Boolean(preset.dualGpu?.enabled || d?.dualGpuEnabled)
   dualGpuEnabled.value = wantsDualGpu && Boolean(savedSecondaryId)
   selectedSecondaryGpuId.value = dualGpuEnabled.value ? savedSecondaryId : ''
 
-  ramCapacityGb.value = Math.max(
-    MIN_RAM_CAPACITY_GB,
-    sanitizeNumber(d?.ramCapacityGb, ramGb.value, MIN_RAM_CAPACITY_GB)
-  )
+  ramCapacityGb.value = Math.max(1, sanitizeNumber(d?.ramCapacityGb, ramGb.value, 1))
   ramKitLabel.value = d?.ramKitLabel ?? `${ramCapacityGb.value}GB DDR5`
   ddr5MtPerSec.value = sanitizeNumber(d?.ddr5MtPerSec, 5600, 800)
   ramMtPerSec.value = ddr5MtPerSec.value
@@ -481,13 +674,13 @@ function hydrateFromPreset(preset: CustomPresetRecord) {
 
   manualOverrides.value = {
     name: true,
-    mode: false,
-    vramGb: false,
-    vramBandwidthGBs: false,
-    ramGb: false,
-    ramBandwidthGBs: false,
-    ddr5MtPerSec: false,
-    estimatedWatts: false
+    mode: Boolean(matchedDefault),
+    vramGb: Boolean(matchedDefault?.locked),
+    vramBandwidthGBs: Boolean(matchedDefault?.locked),
+    ramGb: Boolean(matchedDefault?.locked && !matchedDefault.allowRamVariantSelection),
+    ramBandwidthGBs: Boolean(matchedDefault?.locked),
+    ddr5MtPerSec: Boolean(matchedDefault?.locked),
+    estimatedWatts: Boolean(matchedDefault?.locked)
   }
 
   applyCascadeConstraints({ keepUserValues: true })
@@ -503,6 +696,11 @@ function hydrateFromPreset(preset: CustomPresetRecord) {
   res.matchedRam = matchedRam
   res.ramGb = ramCapacityGb.value
   parsedRig.value = res
+
+  if (matchedDefault?.locked) {
+    ramGb.value = ramCapacityGb.value
+    return
+  }
 
   const refreshed = deriveTelemetryFromRig(res, {
     ddr5MtPerSec: ddr5MtPerSec.value,
@@ -526,6 +724,10 @@ function hydrateFromPreset(preset: CustomPresetRecord) {
 }
 
 function runParse(forceResetOverrides = false) {
+  selectedDefaultSetupId.value = ''
+  isPartsLocked.value = false
+  allowEdgeRamSelection.value = false
+  edgeRamCapacityOptions.value = []
   syncFromResult(parseAndResolveRig(rigInput.value), forceResetOverrides)
 }
 
@@ -544,11 +746,11 @@ function onSlotChange() {
   const gpu = primaryGpuDoc.value
   const secGpu = secondaryGpuDoc.value
   const profile = selectedRamProfile.value
-  const opts = getCompatibleRamOptions(cpu, profile)
+  const opts = compatibleRamOptions.value
 
   const resolvedMt = pickClosestOption(opts.mtPerSecOptions, prevMt, opts.defaultMtPerSec)
   const resolvedCap = Math.max(
-    MIN_RAM_CAPACITY_GB,
+    minRamCapacity.value,
     pickClosestOption(opts.capacitiesGb, prevCap, opts.defaultCapacityGb)
   )
 
@@ -684,9 +886,10 @@ function buildRecord(targetId: string): CustomPresetRecord {
     ? sanitizeNumber(vramBandwidthGBs.value, computedVramBw, 0)
     : computedVramBw
 
+  const minRam = allowEdgeRamSelection.value || isPartsLocked.value ? 1 : MIN_RAM_CAPACITY_GB
   const safeRamGb = Math.max(
-    MIN_RAM_CAPACITY_GB,
-    sanitizeNumber(ramCapacityGb.value || ramGb.value, fallbackTelemetry.ramGb, MIN_RAM_CAPACITY_GB)
+    minRam,
+    sanitizeNumber(ramCapacityGb.value || ramGb.value, fallbackTelemetry.ramGb, minRam)
   )
   const safeRamBw =
     mode.value === 'unified'
@@ -715,6 +918,8 @@ function buildRecord(targetId: string): CustomPresetRecord {
     secondaryGpu: activeSecondaryGpu
   })
 
+  const defaultEntry = activeDefaultSetup.value
+
   return {
     ...builtProfile,
     id: targetId,
@@ -724,8 +929,16 @@ function buildRecord(targetId: string): CustomPresetRecord {
     dualGpu: builtProfile.dualGpu,
     isCustom: true,
     components: {
-      cpu: selectedCpuDoc.value?.name || base.matchedCpu?.name,
-      gpu: gpu1?.name || base.matchedGpu?.name,
+      cpu:
+        selectedCpuDoc.value?.name ||
+        defaultEntry?.cpuName ||
+        defaultEntry?.profile.components?.cpu ||
+        base.matchedCpu?.name,
+      gpu:
+        gpu1?.name ||
+        defaultEntry?.gpuName ||
+        defaultEntry?.profile.components?.gpu ||
+        base.matchedGpu?.name,
       ramType: profile ? `${profile.memoryType}-${safeMt} MT/s` : resolvedLabel,
       ramGb: safeRamGb
     },
@@ -786,6 +999,7 @@ watch(
     name,
     rigInput,
     activeCategory,
+    selectedDefaultSetupId,
     selectedCpuId,
     selectedGpuId,
     dualGpuEnabled,
@@ -828,6 +1042,10 @@ watch(
     }
 
     editingId.value = null
+    selectedDefaultSetupId.value = ''
+    isPartsLocked.value = false
+    allowEdgeRamSelection.value = false
+    edgeRamCapacityOptions.value = []
     const draft = loadPresetDraft()
     if (draft?.name) {
       name.value = draft.name
@@ -880,7 +1098,7 @@ watch(
               {{ editingId ? 'Modifica Rig Custom' : 'Rig Builder' }} — Lane {{ lane.toUpperCase() }}
             </h3>
             <p class="text-xs text-slate-400">
-              Filtri a cascata su CPU, GPU e RAM (min 16 GB); Dual GPU solo su PC discreti.
+              Filtri a cascata su CPU, GPU e RAM (min 16 GB; varianti 4/8/16 GB su board Edge); Dual GPU solo su PC discreti.
             </p>
           </div>
           <div class="flex items-center gap-2">
@@ -923,6 +1141,46 @@ watch(
           >
             {{ CATEGORY_LABELS[cat] }}
           </button>
+        </div>
+
+        <div
+          v-if="availableDefaultSetups.length"
+          class="mt-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <label class="flex flex-1 flex-col gap-1 text-xs font-medium text-slate-300 sm:flex-row sm:items-center sm:gap-3">
+              <span class="shrink-0">Default setup</span>
+              <select
+                v-model="selectedDefaultSetupId"
+                class="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm text-sky-300 focus:border-sky-500 focus:outline-none"
+                @change="applyDefaultSetup(selectedDefaultSetupId)"
+              >
+                <option value="">Personalizzato (seleziona componenti)</option>
+                <option
+                  v-for="item in availableDefaultSetups"
+                  :key="item.definition.id"
+                  :value="item.definition.id"
+                >
+                  {{ item.definition.name }}
+                </option>
+              </select>
+            </label>
+            <span
+              v-if="allowEdgeRamSelection"
+              class="rounded bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300"
+            >
+              RAM editabile (Edge)
+            </span>
+            <span
+              v-else-if="isPartsLocked"
+              class="rounded bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300"
+            >
+              Vincolato a JSON
+            </span>
+          </div>
+          <p v-if="activeDefaultSetup?.definition.note" class="mt-1.5 text-[11px] text-slate-400">
+            {{ activeDefaultSetup.definition.note }}
+          </p>
         </div>
 
         <div class="mt-3">
@@ -986,13 +1244,21 @@ watch(
         <div class="mt-4 divide-y divide-slate-800 rounded-xl border border-slate-800 bg-slate-950/60 text-sm">
           <div class="grid grid-cols-[68px_26px_1fr_auto] items-center gap-2 px-3 py-2">
             <span class="text-xs font-semibold text-slate-400">CPU</span>
-            <button type="button" class="text-slate-500 hover:text-rose-400" @click="selectedCpuId = ''; onSlotChange()">✕</button>
+            <button
+              type="button"
+              :disabled="isPartsLocked"
+              class="text-slate-500 hover:text-rose-400 disabled:cursor-not-allowed disabled:opacity-30"
+              @click="selectedCpuId = ''; onSlotChange()"
+            >
+              ✕
+            </button>
             <select
               v-model="selectedCpuId"
-              class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300"
+              :disabled="isPartsLocked"
+              class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300 disabled:cursor-not-allowed disabled:opacity-60"
               @change="onSlotChange"
             >
-              <option value="">Non rilevata (stima host)</option>
+              <option value="">{{ activeDefaultCpuLabel }}</option>
               <option v-for="c in filteredCpus" :key="c.id" :value="c.id">{{ c.name }}</option>
             </select>
             <div class="flex items-center gap-1.5">
@@ -1018,13 +1284,21 @@ watch(
 
           <div class="grid grid-cols-[68px_26px_1fr_auto] items-center gap-2 px-3 py-2">
             <span class="text-xs font-semibold text-slate-400">GPU</span>
-            <button type="button" class="text-slate-500 hover:text-rose-400" @click="selectedGpuId = ''; onSlotChange()">✕</button>
+            <button
+              type="button"
+              :disabled="isPartsLocked"
+              class="text-slate-500 hover:text-rose-400 disabled:cursor-not-allowed disabled:opacity-30"
+              @click="selectedGpuId = ''; onSlotChange()"
+            >
+              ✕
+            </button>
             <select
               v-model="selectedGpuId"
-              class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300"
+              :disabled="isPartsLocked"
+              class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300 disabled:cursor-not-allowed disabled:opacity-60"
               @change="onSlotChange"
             >
-              <option value="">Seleziona GPU</option>
+              <option value="">{{ activeDefaultGpuLabel }}</option>
               <option v-for="g in compatibleGpus" :key="g.id" :value="g.id">
                 {{ g.name }} ({{ g.vramGb }}GB)
               </option>
@@ -1040,7 +1314,7 @@ watch(
                 <input
                   v-model="dualGpuEnabled"
                   type="checkbox"
-                  :disabled="!dualGpuAllowed"
+                  :disabled="!dualGpuAllowed || isPartsLocked"
                   class="rounded border-slate-700 bg-slate-900 text-sky-500 disabled:opacity-40"
                   @change="onToggleDualGpu"
                 >
@@ -1082,15 +1356,17 @@ watch(
             <span class="text-xs font-semibold text-slate-400">RAM</span>
             <button
               type="button"
-              class="text-slate-500 hover:text-rose-400"
-              @click="ramCapacityGb = MIN_RAM_CAPACITY_GB; onRamSelectionChange()"
+              :disabled="isRamLocked"
+              class="text-slate-500 hover:text-rose-400 disabled:cursor-not-allowed disabled:opacity-30"
+              @click="ramCapacityGb = minRamCapacity; onRamSelectionChange()"
             >
               ↺
             </button>
             <div class="grid gap-2 sm:grid-cols-2">
               <select
                 v-model.number="ramMtPerSec"
-                class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300"
+                :disabled="isRamLocked"
+                class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300 disabled:cursor-not-allowed disabled:opacity-60"
                 @change="onRamSelectionChange"
               >
                 <option
@@ -1103,7 +1379,8 @@ watch(
               </select>
               <select
                 v-model.number="ramCapacityGb"
-                class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300"
+                :disabled="isRamLocked"
+                class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300 disabled:cursor-not-allowed disabled:opacity-60"
                 @change="onRamSelectionChange"
               >
                 <option

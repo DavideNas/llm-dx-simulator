@@ -143,23 +143,25 @@ export function getCompatibleGpus(
   gpus: GpuDoc[] = GPU_DOCS,
   category?: RigCategory
 ): GpuDoc[] {
+  const byCategory = category
+    ? gpus.filter(g => g.categories?.includes(category))
+    : gpus
+
   if (!cpu) {
-    return category
-      ? gpus.filter(g => !g.categories?.length || g.categories.includes(category))
-      : gpus
+    return byCategory
   }
 
   if (cpu.topology === 'unified') {
-    const socMatches = gpus.filter(g => g.socId === cpu.id)
+    const socMatches = byCategory.filter(g => g.socId === cpu.id)
     if (socMatches.length) return socMatches
-    return gpus.filter(g => Boolean(g.unified))
+
+    const unifiedInCategory = byCategory.filter(g => Boolean(g.unified))
+    if (unifiedInCategory.length) return unifiedInCategory
+
+    return []
   }
 
-  return gpus.filter(g => {
-    if (g.unified || g.socId) return false
-    if (!category) return true
-    return !g.categories?.length || g.categories.includes(category)
-  })
+  return byCategory.filter(g => !g.unified && !g.socId)
 }
 
 export function getCompatibleRamProfiles(

@@ -100,6 +100,49 @@ function cleanOptionalText(value: unknown): string | undefined {
   return trimmed ? trimmed : undefined
 }
 
+function hasExplicitUnifiedSoC(item: CustomPresetRecord): boolean {
+  const hay = `${item.id ?? ''} ${item.name ?? ''} ${item.components?.cpu ?? ''} ${item.components?.gpu ?? ''}`.toLowerCase()
+  return (
+    hay.includes('apple ') ||
+    hay.includes('m1 ') ||
+    hay.includes('m2 ') ||
+    hay.includes('m3 ') ||
+    hay.includes('m4 ') ||
+    hay.includes('m5 ') ||
+    hay.includes('strix halo') ||
+    hay.includes('max+ 395') ||
+    hay.includes('8060s') ||
+    hay.includes('gb10')
+  )
+}
+
+function isEdgeOrCpuOnlyRecord(
+  item: CustomPresetRecord,
+  category?: HardwareCategory
+): boolean {
+  if (item.mode === 'cpu-only') return true
+  const hay = `${item.id ?? ''} ${item.name ?? ''}`.toLowerCase()
+  return category === 'mini' && (hay.includes('rpi') || hay.includes('raspberry'))
+}
+
+function normalizeMode(
+  item: CustomPresetRecord,
+  category: HardwareCategory | undefined,
+  dualGpu: DualGpuConfig | undefined
+): HardwareProfile['mode'] {
+  if (dualGpu?.enabled) return 'dedicated'
+
+  if (
+    (category === 'laptop' || category === 'pc') &&
+    item.mode === 'unified' &&
+    !hasExplicitUnifiedSoC(item)
+  ) {
+    return category === 'laptop' ? 'hybrid-offload' : 'dedicated'
+  }
+
+  return item.mode ?? 'dedicated'
+}
+
 function normalizeComponents(
   item: CustomPresetRecord,
   safeRamGb: number
@@ -136,14 +179,22 @@ function normalizeComponents(
 }
 
 function normalizeRecord(item: CustomPresetRecord): CustomPresetRecord {
-  const safeRamGb =
-    typeof item.ramGb === 'number' && Number.isFinite(item.ramGb)
-      ? Math.max(MIN_RAM_CAPACITY_GB, item.ramGb)
-      : MIN_RAM_CAPACITY_GB
-
   const normalizedCategory = item.category ?? item.draft?.category
   const normalizedDualGpu = normalizeDualGpu(item)
-  const fallbackWatts = normalizedDualGpu ? 750 : 350
+  const normalizedMode = normalizeMode(item, normalizedCategory, normalizedDualGpu)
+  const isEdge = isEdgeOrCpuOnlyRecord(
+    { ...item, mode: normalizedMode },
+    normalizedCategory
+  )
+  const minRam = isEdge ? 1 : MIN_RAM_CAPACITY_GB
+  const defaultRam = isEdge ? 8 : MIN_RAM_CAPACITY_GB
+
+  const safeRamGb =
+    typeof item.ramGb === 'number' && Number.isFinite(item.ramGb)
+      ? Math.max(minRam, item.ramGb)
+      : defaultRam
+
+  const fallbackWatts = normalizedDualGpu ? 750 : isEdge ? 15 : 350
   const safeEstimatedWatts = sanitizeWattsValue(item.estimatedWatts, fallbackWatts)
   const safeTdpWatts =
     typeof item.tdpWatts === 'number'
@@ -151,14 +202,25 @@ function normalizeRecord(item: CustomPresetRecord): CustomPresetRecord {
       : item.tdpWatts
   const normalizedComponents = normalizeComponents(item, safeRamGb)
 
+  const normalizedDraft = item.draft
+    ? {
+        ...item.draft,
+        category: normalizedCategory ?? item.draft.category,
+        dualGpuEnabled: Boolean(normalizedDualGpu?.enabled),
+        secondaryGpuId: normalizedDualGpu?.secondaryGpuId
+      }
+    : undefined
+
   return {
     ...item,
     category: normalizedCategory,
+    mode: normalizedMode,
     ramGb: safeRamGb,
     estimatedWatts: safeEstimatedWatts,
     tdpWatts: safeTdpWatts,
     dualGpu: normalizedDualGpu,
     components: normalizedComponents,
+    draft: normalizedDraft,
     isCustom: true
   }
 }
@@ -178,7 +240,11 @@ export function loadCustomPresets(): CustomPresetRecord[] {
 
 export function saveCustomPresets(list: CustomPresetRecord[]): void {
   if (!import.meta.client) return
-  localStorage.setItem(CUSTOM_PRESETS_KEY, JSON.stringify(list.slice(0, MAX_CUSTOM_PRESETS)))
+  try {
+    localStorage.setItem(CUSTOM_PRESETS_KEY, JSON.stringify(list.slice(0, MAX_CUSTOM_PRESETS)))
+  } catch {
+    // Ignora errori di quota o storage non disponibile
+  }
 }
 
 export function upsertCustomPreset(
@@ -268,10 +334,18 @@ export function loadPresetDraft(): Partial<CustomPresetRecord> | null {
 
 export function savePresetDraft(draft: Partial<CustomPresetRecord>): void {
   if (!import.meta.client) return
-  localStorage.setItem(CUSTOM_PRESET_DRAFT_KEY, JSON.stringify(draft))
+  try {
+    localStorage.setItem(CUSTOM_PRESET_DRAFT_KEY, JSON.stringify(draft))
+  } catch {
+    // Ignora errori di quota o storage non disponibile
+  }
 }
 
 export function clearPresetDraft(): void {
   if (!import.meta.client) return
-  localStorage.removeItem(CUSTOM_PRESET_DRAFT_KEY)
+  try {
+    localStorage.removeItem(CUSTOM_PRESET_DRAFT_KEY)
+  } catch {
+    // Ignora errori di storage non disponibile
+  }
 }
