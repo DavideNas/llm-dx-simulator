@@ -1,4 +1,7 @@
+import type { HardwareProfile } from '~/types/simulator'
+
 export type PsuTier = 'bronze' | 'silver' | 'gold' | 'platinum' | 'titanium'
+export type PowerDeliveryKind = 'atx-psu' | 'integrated-dc'
 
 export interface PsuTierMeta {
   label: string
@@ -8,12 +11,21 @@ export interface PsuTierMeta {
 
 export interface WallPowerEstimate {
   tier: PsuTier
+  deliveryKind: PowerDeliveryKind
+  usesAtxPsu: boolean
   label: string
   efficiency: number
   loadWatts: number
   wallWatts: number
   kw: number
   kwhPerHour: number
+}
+
+export interface HardwarePowerContext {
+  category?: HardwareProfile['category'] | string
+  mode?: HardwareProfile['mode'] | string
+  isCustom?: boolean
+  dualGpuEnabled?: boolean
 }
 
 export const PSU_TIERS: Record<PsuTier, PsuTierMeta> = {
@@ -32,6 +44,8 @@ export const PSU_TIER_ORDER: PsuTier[] = [
   'titanium'
 ]
 
+const INTEGRATED_DC_EFFICIENCY = 0.90
+
 export function normalizePsuTier(tier: unknown, fallback: PsuTier = 'gold'): PsuTier {
   if (typeof tier === 'string' && tier in PSU_TIERS) {
     return tier as PsuTier
@@ -39,25 +53,59 @@ export function normalizePsuTier(tier: unknown, fallback: PsuTier = 'gold'): Psu
   return fallback
 }
 
+export function usesAtxPsu(context?: HardwarePowerContext): boolean {
+  if (!context) return true
+
+  const mode = context.mode
+  if (mode === 'unified' || mode === 'cpu-only') {
+    return false
+  }
+
+  const category = context.category
+  if (
+    category === 'mac' ||
+    category === 'macbook' ||
+    category === 'mini' ||
+    category === 'laptop'
+  ) {
+    return false
+  }
+
+  if (category === 'pc' || context.dualGpuEnabled) {
+    return true
+  }
+
+  return true
+}
+
 export function calcWallPower(
   loadWatts: number,
-  tier: PsuTier = 'gold'
+  tier: PsuTier = 'gold',
+  context?: HardwarePowerContext
 ): WallPowerEstimate {
   const safeTier = normalizePsuTier(tier)
+  const atxPsu = usesAtxPsu(context)
   const meta = PSU_TIERS[safeTier]
+
+  const efficiency = atxPsu ? meta.efficiency : INTEGRATED_DC_EFFICIENCY
+  const label = atxPsu ? meta.label : 'PSU integrato / DC'
+  const deliveryKind: PowerDeliveryKind = atxPsu ? 'atx-psu' : 'integrated-dc'
+
   const safeLoadWatts =
     typeof loadWatts === 'number' && Number.isFinite(loadWatts)
       ? Math.max(0, Math.round(loadWatts))
       : 0
 
   const wallWatts =
-    safeLoadWatts > 0 ? Math.round(safeLoadWatts / meta.efficiency) : 0
+    safeLoadWatts > 0 ? Math.round(safeLoadWatts / efficiency) : 0
   const kw = Number((wallWatts / 1000).toFixed(3))
 
   return {
     tier: safeTier,
-    label: meta.label,
-    efficiency: meta.efficiency,
+    deliveryKind,
+    usesAtxPsu: atxPsu,
+    label,
+    efficiency,
     loadWatts: safeLoadWatts,
     wallWatts,
     kw,

@@ -98,9 +98,19 @@ export function deriveTelemetryFromRig(
 
   const hasExplicitRamParams =
     typeof options?.ddr5MtPerSec === 'number' || typeof options?.ramChannels === 'number'
-  const ramBandwidthGBs = Number(((mtPerSec * 8 * channels) / 1000).toFixed(1))
+
+  const formulaRamBandwidthGBs = Number(((mtPerSec * 8 * channels) / 1000).toFixed(1))
+  const ramBandwidthGBs =
+    isUnified && vramBandwidthGBs > 0
+      ? Math.max(vramBandwidthGBs, formulaRamBandwidthGBs)
+      : formulaRamBandwidthGBs
+
   const ramBwSource: DerivedTelemetry['sources']['ramBw'] =
-    ram && !hasExplicitRamParams ? 'db' : 'estimated'
+    isUnified && vramBwSource === 'db'
+      ? 'db'
+      : ram && !hasExplicitRamParams
+        ? 'db'
+        : 'estimated'
 
   // 3. Modalità memoria
   const mode: HardwareProfile['mode'] =
@@ -151,6 +161,9 @@ export function deriveTelemetryFromRig(
   }
   if (cpu && !hasDbCpuWatts) {
     notes.push(`CPU "${cpu.name}" senza TDP nel DB: stima ${cpuWatts}W.`)
+  }
+  if (isUnified && vramBandwidthGBs > 0) {
+    notes.push(`Memoria unificata: banda allineata a ${ramBandwidthGBs} GB/s.`)
   }
   if (ram) {
     notes.push(

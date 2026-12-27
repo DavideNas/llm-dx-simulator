@@ -2,7 +2,30 @@ export type MemoryMode = 'dedicated' | 'hybrid-offload' | 'unified' | 'cpu-only'
 
 export type HardwareCategory = 'pc' | 'mac' | 'macbook' | 'laptop' | 'mini'
 
-export type ModelGroup = 'Preset storici' | 'Compatti (≤ 12B)' | 'Media taglia (20B–32B)' | 'Grandi / Offload (70B+)'
+export type ModelArchitecture = 'dense' | 'moe'
+
+export type ModelPrecisionBucket = 4 | 8 | 16
+
+export type ModelVendor =
+  | 'Qwen'
+  | 'Google'
+  | 'Mistral'
+  | 'IBM'
+  | 'NVIDIA'
+  | 'Microsoft'
+  | 'Z.ai'
+  | 'OpenAI'
+  | 'Meta'
+  | 'Altro'
+
+export type ModelGroup =
+  | 'Preset storici'
+  | 'Compatti (≤ 12B)'
+  | 'Media taglia (20B–32B)'
+  | 'Grandi / Offload (70B+)'
+  | 'MoE / Agentic'
+  | 'Open Weights'
+  | 'Compact / Edge'
 
 export interface DualGpuConfig {
   enabled: boolean
@@ -37,9 +60,16 @@ export interface HardwareProfile {
 export interface ModelSpec {
   id: string
   name: string
+  vendor?: ModelVendor | string
+  architecture?: ModelArchitecture
   paramsB: number
+  paramsActiveB?: number
+  quantization?: string
+  bits?: ModelPrecisionBucket | number
   weightGb: number
+  overheadFactor?: number
+  maxContextTokens?: number
   bandwidthEfficiency: number
-  group?: ModelGroup
+  group?: ModelGroup | string
   hint?: string
 }

@@ -48,6 +48,13 @@ const regimeLabel: Record<string, string> = {
   'cpu-only': 'CPU-Only'
 }
 
+const BASE_CONTEXT_OPTIONS = [4096, 16384, 32768, 65536, 128000, 262144]
+
+function formatContextLabel(tokens: number): string {
+  const k = Math.round(tokens / 1024)
+  return `${k}K`
+}
+
 const samplePromptResponse = `// Analisi DX — Split-Screen Inference Check
 export function planOffload(vramGb: number, weightGb: number) {
   const ratio = Math.min(1, vramGb / Math.max(weightGb, 1))
@@ -79,10 +86,34 @@ const modelId = ref<string>(
     : modelPresets[0].id
 )
 
+const activeModel = computed(
+  () => modelPresets.find(m => m.id === modelId.value) ?? modelPresets[0]
+)
+
+const maxContextForModel = computed(() => {
+  const raw = activeModel.value?.maxContextTokens
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 1024 ? raw : 128000
+})
+
+const contextOptions = computed(() => {
+  const maxCtx = maxContextForModel.value
+  const opts = BASE_CONTEXT_OPTIONS.filter(v => v <= maxCtx)
+  if (!opts.includes(maxCtx) && maxCtx >= 1024) {
+    opts.push(maxCtx)
+    opts.sort((a, b) => a - b)
+  }
+  return opts.length ? opts : [4096]
+})
+
+function clampContextToModel(value: number, maxCtx: number): number {
+  const safe = Number.isFinite(value) ? Math.max(1024, value) : 16384
+  return Math.min(safe, maxCtx)
+}
+
 const contextTokens = ref<number>(
   typeof route.query.ctx === 'string' && !Number.isNaN(Number(route.query.ctx))
-    ? Math.min(128000, Math.max(1024, Number(route.query.ctx)))
-    : 16384
+    ? clampContextToModel(Number(route.query.ctx), maxContextForModel.value)
+    : clampContextToModel(16384, maxContextForModel.value)
 )
 
 const promptTokens = ref<number>(512)
@@ -93,7 +124,6 @@ const hwA = computed<CustomPresetRecord>(
 const hwB = computed<CustomPresetRecord>(
   () => hardwarePresets.value.find(h => h.id === hwBId.value) ?? hardwarePresets.value[0] ?? fallbackHardware
 )
-const activeModel = computed(() => modelPresets.find(m => m.id === modelId.value) ?? modelPresets[0])
 
 const { estimateInference } = useInferenceMath()
 
@@ -120,6 +150,10 @@ const estB = computed(() => {
     psuTier.value
   )
 })
+
+const anyLaneUsesAtxPsu = computed(() =>
+  Boolean(estA.value?.usesAtxPsu || estB.value?.usesAtxPsu)
+)
 
 const linksA = computed(() => getHardwareComponentLinks(hwA.value, priceAggregator.value))
 const linksB = computed(() => getHardwareComponentLinks(hwB.value, priceAggregator.value))
@@ -206,9 +240,20 @@ function syncLaneIdsFromQuery() {
   }
 }
 
+// Quando si cambia modello, riadatta contextTokens se supera il max nativo.
+watch(maxContextForModel, (maxCtx) => {
+  if (contextTokens.value > maxCtx) {
+    const valid = contextOptions.value
+    contextTokens.value = valid[valid.length - 1] ?? maxCtx
+  }
+})
+
 onMounted(() => {
   customPresets.value = loadCustomPresets()
   syncLaneIdsFromQuery()
+  if (contextTokens.value > maxContextForModel.value) {
+    contextTokens.value = maxContextForModel.value
+  }
   isHydrated.value = true
 })
 
@@ -268,25 +313,34 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
             </select>
           </label>
 
-          <label class="flex items-center gap-2 text-xs text-slate-300">
+          <label
+            class="flex items-center gap-2 text-xs text-slate-300"
+            :title="`Contesto massimo del modello: ${formatContextLabel(maxContextForModel)}`"
+          >
             <span>Contesto</span>
             <select
               v-model.number="contextTokens"
               class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
             >
-              <option :value="4096">4K</option>
-              <option :value="16384">16K</option>
-              <option :value="32768">32K</option>
-              <option :value="65536">64K</option>
-              <option :value="128000">128K</option>
+              <option
+                v-for="opt in contextOptions"
+                :key="opt"
+                :value="opt"
+              >
+                {{ formatContextLabel(opt) }}
+              </option>
             </select>
           </label>
 
-          <label class="flex items-center gap-2 text-xs text-slate-300">
+          <label
+            class="flex items-center gap-2 text-xs text-slate-300"
+            :title="anyLaneUsesAtxPsu ? 'Efficienza PSU ATX 80+' : 'Nessuna lane usa PSU ATX: efficienza DC/integrata'"
+          >
             <span>PSU</span>
             <select
               v-model="psuTier"
-              class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
+              :disabled="!anyLaneUsesAtxPsu"
+              class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white disabled:cursor-not-allowed disabled:opacity-50"
             >
               <option
                 v-for="tier in PSU_TIER_ORDER"
@@ -399,7 +453,7 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
             <div class="text-[11px] text-slate-400">Load</div>
             <div class="text-base font-semibold text-white">{{ estA?.estimatedWatts ?? '—' }}W</div>
             <div v-if="estA" class="text-[10px] text-slate-400">
-              {{ estA.wallWatts }}W presa · {{ estA.kwhPerHour }} kWh/h
+              {{ estA.wallWatts }}W presa · {{ estA.psuLabel }} · {{ estA.kwhPerHour }} kWh/h
             </div>
           </div>
         </div>
@@ -516,7 +570,7 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
             <div class="text-[11px] text-slate-400">Load</div>
             <div class="text-base font-semibold text-white">{{ estB?.estimatedWatts ?? '—' }}W</div>
             <div v-if="estB" class="text-[10px] text-slate-400">
-              {{ estB.wallWatts }}W presa · {{ estB.kwhPerHour }} kWh/h
+              {{ estB.wallWatts }}W presa · {{ estB.psuLabel }} · {{ estB.kwhPerHour }} kWh/h
             </div>
           </div>
         </div>

@@ -1,6 +1,11 @@
 import type { HardwareProfile, ModelSpec } from '~/types/simulator'
 import { MIN_RAM_CAPACITY_GB } from '~/utils/hardwareDb'
-import { calcWallPower, normalizePsuTier, type PsuTier } from '~/utils/psuPower'
+import {
+  calcWallPower,
+  normalizePsuTier,
+  type PowerDeliveryKind,
+  type PsuTier
+} from '~/utils/psuPower'
 
 export type InferenceRegime = 'full-vram' | 'hybrid-offload' | 'unified' | 'cpu-only'
 
@@ -23,6 +28,8 @@ export interface InferenceEstimate {
   ttftSeconds: number
   estimatedWatts: number
   psuTier: PsuTier
+  deliveryKind: PowerDeliveryKind
+  usesAtxPsu: boolean
   psuLabel: string
   psuEfficiency: number
   wallWatts: number
@@ -63,6 +70,13 @@ export function useInferenceMath() {
     const safePsuTier = normalizePsuTier(psuTier, 'gold')
 
     const paramsB = Math.max(0.5, finiteOr(model.paramsB, 32, 0.5))
+    const activeParamsB = Math.max(
+      0.5,
+      Math.min(paramsB, finiteOr(model.paramsActiveB, paramsB, 0.5))
+    )
+    const isMoe = model.architecture === 'moe' && activeParamsB < paramsB
+    const moeActiveRatio = isMoe ? clamp(activeParamsB / paramsB, 0.12, 1) : 1
+
     const weightGb = Math.max(0.5, finiteOr(model.weightGb, 16, 0.5))
     const modelBwEfficiency = clamp(finiteOr(model.bandwidthEfficiency, 0.8, 0.1), 0.1, 1.2)
 
@@ -85,6 +99,7 @@ export function useInferenceMath() {
         vramGb > 0
     )
 
+    // L'occupazione di memoria resta ancorata ai parametri totali del modello.
     const kvCacheGb = Number(
       ((safeCtx / 1000) * (paramsB / 10) * KV_GB_PER_1K_TOKENS_PER_10B).toFixed(2)
     )
@@ -111,7 +126,7 @@ export function useInferenceMath() {
 
     if (hardware.mode === 'unified') {
       regime = 'unified'
-      baseBandwidthGBs = ramBandwidthGBs > 0 ? ramBandwidthGBs : vramBandwidthGBs
+      baseBandwidthGBs = Math.max(vramBandwidthGBs, ramBandwidthGBs)
       regimeEfficiency = 0.72
       offloadPenalty = fitsInMemory ? 1 : clamp(0.35 + poolRatio * 0.4, 0.35, 0.85)
     } else if (hardware.mode === 'cpu-only' || vramGb <= 0) {
@@ -167,7 +182,13 @@ export function useInferenceMath() {
 
     const contextPressure = clamp(safeCtx / 128000, 0, 1)
     const kvReadFactor = 0.15 + contextPressure * 0.65
-    const bytesPerTokenGb = Math.max(0.5, weightGb + kvCacheGb * kvReadFactor)
+
+    // In decode, i modelli MoE leggono una frazione ridotta dei pesi (shared + expert attivi).
+    const activeWeightGb = isMoe
+      ? weightGb * clamp(0.25 + moeActiveRatio * 0.75, 0.2, 1)
+      : weightGb
+
+    const bytesPerTokenGb = Math.max(0.5, activeWeightGb + kvCacheGb * kvReadFactor)
     const rawTps = effectiveBandwidthGBs / bytesPerTokenGb
     const tps = Number(clamp(rawTps, 0.2, 240).toFixed(1))
 
@@ -192,7 +213,21 @@ export function useInferenceMath() {
         ? 1.4 + overflowSeverity * 2.2
         : 1.3 + overflowSeverity * 1.7
 
-    const modelScale = Math.pow(Math.max(1, paramsB) / 32, 0.85)
+    const modelScale = Math.pow(Math.max(1, activeParamsB) / 32, 0.85)
+
+    // Proxy leggero di compute/prefill legato alla banda di riferimento del regime
+    // (evita TTFT identico tra chip con GPU core/banda molto diversi, con clamp stretto).
+    const referenceBw =
+      regime === 'unified'
+        ? Math.max(vramBandwidthGBs, ramBandwidthGBs, 1)
+        : regime === 'cpu-only'
+          ? Math.max(ramBandwidthGBs, 1)
+          : Math.max(vramBandwidthGBs, ramBandwidthGBs, 1)
+
+    const computeScalingFactor =
+      regime === 'cpu-only'
+        ? 1
+        : clamp(Math.pow(307.2 / referenceBw, 0.35), 0.65, 1.35)
 
     const ttftSeconds = Number(
       Math.max(
@@ -200,6 +235,7 @@ export function useInferenceMath() {
         ((safePrompt *
           prefillFactor *
           dualPrefillFactor *
+          computeScalingFactor *
           modelScale *
           attentionOverhead *
           hybridPrefillPenalty) /
@@ -226,7 +262,12 @@ export function useInferenceMath() {
       MAX_TOTAL_RIG_WATTS
     )
 
-    const wallPower = calcWallPower(estimatedWatts, safePsuTier)
+    const wallPower = calcWallPower(estimatedWatts, safePsuTier, {
+      category: hardware.category,
+      mode: hardware.mode,
+      isCustom: isCustomRig,
+      dualGpuEnabled: isDualGpuDiscrete
+    })
 
     const bottleneckReason: BottleneckReason = !fitsInMemory
       ? 'oom'
@@ -249,6 +290,8 @@ export function useInferenceMath() {
       ttftSeconds,
       estimatedWatts,
       psuTier: wallPower.tier,
+      deliveryKind: wallPower.deliveryKind,
+      usesAtxPsu: wallPower.usesAtxPsu,
       psuLabel: wallPower.label,
       psuEfficiency: wallPower.efficiency,
       wallWatts: wallPower.wallWatts,

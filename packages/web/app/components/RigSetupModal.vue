@@ -26,6 +26,7 @@ import {
   savePresetDraft,
   type CustomPresetRecord
 } from '~/utils/customPresets'
+import { usesAtxPsu } from '~/utils/psuPower'
 
 type CpuDocWithWatts = CpuDoc & {
   tdpWatts?: number
@@ -190,8 +191,18 @@ const displayWatts = computed(() =>
   Math.round(sanitizeNumber(estimatedWatts.value, derivedTelemetry.value?.estimatedWatts ?? 250, 1))
 )
 
+const rigUsesAtxPsu = computed(() =>
+  usesAtxPsu({
+    category: activeCategory.value,
+    mode: mode.value,
+    isCustom: true,
+    dualGpuEnabled: Boolean(dualGpuEnabled.value && dualGpuAllowed.value)
+  })
+)
+
 function isUnifiedContext(res: ParsedRigResult | null): boolean {
   return Boolean(
+    mode.value === 'unified' ||
     res?.matchedCpu?.topology === 'unified' ||
     res?.matchedRam?.unified ||
     res?.matchedGpu?.memoryType === 'UNIFIED' ||
@@ -378,6 +389,7 @@ function selectCategory(cat: RigCategory) {
   manualOverrides.value.estimatedWatts = false
   manualOverrides.value.vramGb = false
   manualOverrides.value.vramBandwidthGBs = false
+  manualOverrides.value.ramBandwidthGBs = false
   onSlotChange()
 }
 
@@ -509,6 +521,7 @@ function hydrateFromPreset(preset: CustomPresetRecord) {
       ? computeDualGpuVramBandwidth(gpu1, activeSecondaryGpu, refreshed.vramBandwidthGBs)
       : sanitizeNumber(gpu1.bandwidthGBs, refreshed.vramBandwidthGBs, 0)
   }
+  ramBandwidthGBs.value = sanitizeNumber(refreshed.ramBandwidthGBs, ramBandwidthGBs.value, 1)
   estimatedWatts.value = refreshed.estimatedWatts
 }
 
@@ -522,6 +535,7 @@ function onSlotChange() {
 
   manualOverrides.value.vramGb = false
   manualOverrides.value.vramBandwidthGBs = false
+  manualOverrides.value.ramBandwidthGBs = false
   manualOverrides.value.estimatedWatts = false
 
   applyCascadeConstraints({ keepUserValues: true })
@@ -583,10 +597,14 @@ function recalculateRamBandwidth(forceFromFormula = false) {
   derivedTelemetry.value = telemetry
 
   const formulaBw = Number(((safeMt * 8 * safeCh) / 1000).toFixed(1))
-  const resolvedRamBw = forceFromFormula ? formulaBw : telemetry.ramBandwidthGBs
+  const isUnified = mode.value === 'unified' || telemetry.mode === 'unified'
+  const alignedFormulaBw = isUnified
+    ? Math.max(sanitizeNumber(vramBandwidthGBs.value, 0, 0), formulaBw)
+    : formulaBw
+  const resolvedRamBw = forceFromFormula ? alignedFormulaBw : telemetry.ramBandwidthGBs
 
   if (!manualOverrides.value.ramBandwidthGBs || forceFromFormula) {
-    ramBandwidthGBs.value = sanitizeNumber(resolvedRamBw, formulaBw, 1)
+    ramBandwidthGBs.value = sanitizeNumber(resolvedRamBw, alignedFormulaBw, 1)
     if (forceFromFormula) manualOverrides.value.ramBandwidthGBs = false
   }
   if (!manualOverrides.value.estimatedWatts) {
@@ -644,6 +662,7 @@ function buildRecord(targetId: string): CustomPresetRecord {
     ddr5MtPerSec: sanitizeNumber(ddr5MtPerSec.value, 5600, 800),
     ramChannels: sanitizeNumber(ramChannels.value, 2, 1),
     ramCapacityGb: ramCapacityGb.value,
+    manualMode: mode.value,
     secondaryGpu: activeSecondaryGpu ?? null
   })
   const cleanName = name.value.trim() || fallbackTelemetry.name || 'Custom Rig'
@@ -669,7 +688,11 @@ function buildRecord(targetId: string): CustomPresetRecord {
     MIN_RAM_CAPACITY_GB,
     sanitizeNumber(ramCapacityGb.value || ramGb.value, fallbackTelemetry.ramGb, MIN_RAM_CAPACITY_GB)
   )
-  const safeRamBw = sanitizeNumber(ramBandwidthGBs.value, fallbackTelemetry.ramBandwidthGBs, 1)
+  const safeRamBw =
+    mode.value === 'unified'
+      ? Math.max(sanitizeNumber(ramBandwidthGBs.value, fallbackTelemetry.ramBandwidthGBs, 1), safeVramBw)
+      : sanitizeNumber(ramBandwidthGBs.value, fallbackTelemetry.ramBandwidthGBs, 1)
+
   const safeWatts = Math.round(
     manualOverrides.value.estimatedWatts
       ? sanitizeNumber(estimatedWatts.value, fallbackTelemetry.estimatedWatts, 1)
@@ -972,12 +995,25 @@ watch(
               <option value="">Non rilevata (stima host)</option>
               <option v-for="c in filteredCpus" :key="c.id" :value="c.id">{{ c.name }}</option>
             </select>
-            <span
-              class="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300"
-              :title="`Totale rig stimato: ${displayWatts}W`"
-            >
-              {{ selectedCpuWatts !== null ? `${selectedCpuWatts}W` : `${displayWatts}W` }}
-            </span>
+            <div class="flex items-center gap-1.5">
+              <span
+                class="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                :class="
+                  rigUsesAtxPsu
+                    ? 'bg-amber-500/15 text-amber-300'
+                    : 'bg-slate-800 text-slate-400'
+                "
+                :title="rigUsesAtxPsu ? 'Applica efficienza PSU ATX 80+' : 'Alimentazione integrata / DC (no PSU ATX)'"
+              >
+                {{ rigUsesAtxPsu ? 'ATX' : 'DC' }}
+              </span>
+              <span
+                class="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300"
+                :title="`Totale rig stimato: ${displayWatts}W`"
+              >
+                {{ selectedCpuWatts !== null ? `${selectedCpuWatts}W` : `${displayWatts}W` }}
+              </span>
+            </div>
           </div>
 
           <div class="grid grid-cols-[68px_26px_1fr_auto] items-center gap-2 px-3 py-2">
@@ -1100,7 +1136,7 @@ watch(
               <select
                 v-model="mode"
                 class="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
-                @change="manualOverrides.mode = true"
+                @change="manualOverrides.mode = true; onSlotChange()"
               >
                 <option value="dedicated">dedicated</option>
                 <option value="hybrid-offload">hybrid-offload</option>
