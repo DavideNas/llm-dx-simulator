@@ -680,5 +680,66 @@
     "tflopsFp16Proxy": 7.8,
     "isLaptop": false,
     "priceEur": null
+  },
+  {
+    "id": "intel-ultra-9-285hx",
+    "name": "Intel Core Ultra 9 285HX",
+    "brand": "Intel",
+    "segment": "laptop",
+    "cores": 24,
+    "tdpWatts": 55,
+    "maxTurboWatts": 160,
+    "memoryType": "DDR5-6400",
+    "ramBandwidthGBs": 102.4,
+    "isLaptop": true
+  },
+  {
+    "id": "intel-ultra-7-255h",
+    "name": "Intel Core Ultra 7 255H",
+    "brand": "Intel",
+    "segment": "laptop",
+    "cores": 16,
+    "tdpWatts": 28,
+    "maxTurboWatts": 115,
+    "memoryType": "LPDDR5x-8400 / DDR5-6400",
+    "ramBandwidthGBs": 134.4,
+    "isLaptop": true
+  },
+  {
+    "id": "amd-ryzen-ai-9-hx-370",
+    "name": "AMD Ryzen AI 9 HX 370",
+    "brand": "AMD",
+    "segment": "laptop",
+    "cores": 12,
+    "tdpWatts": 28,
+    "maxTurboWatts": 54,
+    "memoryType": "LPDDR5x-8000 / DDR5-5600",
+    "ramBandwidthGBs": 128.0,
+    "isLaptop": true
+  },
+  {
+    "id": "amd-ryzen-7-8845hs",
+    "name": "AMD Ryzen 7 8845HS",
+    "brand": "AMD",
+    "segment": "laptop",
+    "cores": 8,
+    "tdpWatts": 45,
+    "maxTurboWatts": 54,
+    "memoryType": "LPDDR5x-7500 / DDR5-5600",
+    "ramBandwidthGBs": 120.0,
+    "isLaptop": true
+  },
+  {
+    "id": "intel-ultra-9-290hx-plus",
+    "name": "Intel Core Ultra 9 290HX Plus",
+    "brand": "Intel",
+    "segment": "laptop",
+    "cores": 24,
+    "tdpWatts": 55,
+    "minAssuredWatts": 45,
+    "maxTurboWatts": 160,
+    "memoryType": "DDR5-6400",
+    "ramBandwidthGBs": 102.4,
+    "isLaptop": true
   }
 ]
