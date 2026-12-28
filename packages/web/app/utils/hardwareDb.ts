@@ -246,7 +246,7 @@ export function findCpuDoc(rawText: string): CpuDoc | null {
   const text = normalize(rawText)
   return (
     CPU_DOCS.find(doc =>
-      [doc.name, ...doc.aliases].some(alias => text.includes(normalize(alias)))
+      [doc.name, ...(doc.aliases ?? [])].some(alias => text.includes(normalize(alias)))
     ) ?? null
   )
 }
