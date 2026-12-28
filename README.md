@@ -13,7 +13,7 @@ Simulatore e benchmark comparativo A/B per l'**inferenza LLM locale** (Nuxt / Vu
 
 ## ✨ Funzionalità principali
 
-- ⚖️ **Confronto A/B tra rig (`Lane A` vs `Lane B`):** affianca configurazioni custom, preset e sistemi unificati sullo stesso modello, contesto e pipeline.
+- ⚖️ **Confronto A/B tra rig (`Lane A` vs `Lane B`):** affianca configurazioni custom, preset e sistemi unificati sullo stesso modello, contesto e pipeline[cite: 8, 9].
 - 🧠 **Motore di inferenza calibrato (`composables/useInferenceMath.ts`):**
   - Stima dinamica di **KV Cache**, memoria richiesta (`requiredMemoryGb`) e supporto MoE (`paramsActiveB` / `architecture`)[cite: 2, 8].
   - Penalità di contesa PCIe e `offloadFraction` riviste su `hybrid-offload`, così il confronto con `unified` memory non viene appiattito[cite: 2, 8].
@@ -21,16 +21,16 @@ Simulatore e benchmark comparativo A/B per l'**inferenza LLM locale** (Nuxt / Vu
   - Protezioni numeriche (`finiteOr`, `clamp`) contro `NaN`, `Infinity` e campi mancanti[cite: 2, 8].
 - 🔄 **Simulatore di pipeline & replay sincronizzato (`utils/workflowSim.ts` & `components/WorkflowLaneView.vue`):**
   - Propagazione del contesto con `carryContextRatio` e ammortamento del prefill sulle iterazioni ripetute dei loop[cite: 1, 6].
-  - Replay visivo a velocità esplicita **`10×`**, **`12×`**, **`15×`** (senza compressione forzata a 14s) con ri-schedulazione live al cambio velocità.
+  - Replay visivo a velocità esplicita **`10×`**, **`12×`**, **`15×`** (senza compressione forzata a 14s) con ri-schedulazione live al cambio velocità[cite: 6, 8].
   - Vista a circuito (incluso layout `2×2` per pipeline a 4 step), `split` e `output` streaming, con inspector per singolo nodo[cite: 6].
 - 🏷️ **Parametri DX & Badge agentici combinabili (`pages/index.vue`):**
   - Baseline di carico `DX_LOAD_FACTOR = 0.6` (rimossa la modalità di carico `Reale`)[cite: 8].
   - Selettore **Effort** (`low`, `medium`, `high`, `extra`, `max`) su token e TTFT[cite: 8].
   - Tre badge indipendenti e combinabili: **Tier pipeline (`L1–L5`)**, **Effort** e **Difficoltà combinata** (matrice 2D)[cite: 8].
 - 🛠️ **Rig Builder & Override tecnici (`RigSetupModal.vue`):**
-  - Creazione, modifica ed eliminazione di preset custom salvati in locale, con link esterni di ricerca prezzi (`idealo`, `Geizhals`, `Trovaprezzi`).
+  - Creazione, modifica ed eliminazione di preset custom salvati in locale, con link esterni di ricerca prezzi (`idealo`, `Geizhals`, `Trovaprezzi`)[cite: 8, 9].
 - 🎞️ **Streaming simulato (`useTokenStreamer.ts`):**
-  - Riproduzione visiva di attesa TTFT e ritmo di emissione token.
+  - Riproduzione visiva di attesa TTFT e ritmo di emissione token[cite: 8, 9].
 
 ---
 
@@ -55,3 +55,58 @@ app/ (o ~/)
     ├── psuPower.ts               # Efficienza PSU e calcolo wallWatts
     ├── priceLinks.ts             # Link di ricerca componenti
     └── customPresets.ts          # Persistenza rig custom
+
+```
+
+---
+
+## 🚧 Stato DB & Limitazioni note
+
+* ❌ **Motherboard DB:** non ancora implementato.
+
+
+* ⚠️ **Storage DB:** copertura minima; catalogo completo da espandere.
+
+
+* ℹ️ **Consumi & PSU:** il tier ATX (`psuTier`) si abilita solo quando almeno una lane utilizza alimentazione ATX discreta.
+
+
+* 🎯 **Focus LLM:** il simulatore è focalizzato su modelli LLM locali e workflow agentici (niente generazione video/immagini).
+
+
+
+---
+
+## 🗺️ Roadmap prossima iterazione
+
+1. **Preset di sistema e laptop AI:** espansione profili `unified` (Apple Silicon / SoC AI) e `hybrid-offload` (`isLaptop: true`).
+
+
+2. **Database hardware mancanti:** integrazione progressiva di **Motherboard** e catalogo **Storage**.
+
+
+3. **Test automatici:** smoke test su `useInferenceMath`, `workflowSim` e coerenza dei badge `L1–L5` × `Effort`.
+
+
+
+---
+
+## 🧪 Checklist rapida di validazione A/B
+
+* [ ] Confrontare un rig `unified` e un rig `hybrid-offload` su **Multi-Step Dev Loop** (`L5`) e **Research Agent** (`L4`) verificando che i badge restino distinti.
+
+
+* [ ] Cambiare **Replay** (`10×` → `12×` → `15×`) durante una run e verificare che la durata visiva segua il rapporto con `totalWallSec`.
+
+
+* [ ] Verificare che svuotando gli override nel modale non compaiano `NaN` o `NaNW`.
+
+
+
+---
+
+## 📝 Nota per il commit corrente
+
+```text
+fix(sim): normalize offload math, replay speed, and agentic badges
+```
