@@ -3,7 +3,8 @@ import { modelGroups, modelPresets } from '~/data/modelPresets'
 import {
   DEFAULT_WORKFLOW_ID,
   WORKFLOW_PRESETS,
-  getWorkflowPresetById
+  getWorkflowPresetById,
+  type WorkflowPreset
 } from '~/data/workflowPresets'
 import { useInferenceMath } from '~/composables/useInferenceMath'
 import { useTokenStreamer } from '~/composables/useTokenStreamer'
@@ -39,6 +40,7 @@ const jsonPresetIds = new Set(basePresets.map(p => p.id))
 const customPresets = ref<CustomPresetRecord[]>([])
 const isHydrated = ref(false)
 const isStreaming = ref(false)
+const runCounter = ref(0)
 
 const fallbackHardware: CustomPresetRecord = {
   id: 'fallback-rig',
@@ -109,8 +111,164 @@ export function planOffload(vramGb: number, weightGb: number) {
 
 // Suggerimento: riduci il contesto o passa a memoria unificata se il TTFT supera la soglia di flow.`
 
+const DX_LOAD_FACTOR = 0.6
+
+type ReasoningEffort = 'low' | 'medium' | 'high' | 'extra' | 'max'
+type ReplaySpeed = 10 | 12 | 15
+type DifficultyLevel = 1 | 2 | 3 | 4 | 5
+
+function normalizeEffort(raw: unknown): ReasoningEffort {
+  if (raw === 'low' || raw === 'high' || raw === 'extra' || raw === 'max') return raw
+  return 'medium'
+}
+
+function normalizeReplaySpeed(raw: unknown): ReplaySpeed {
+  const num = typeof raw === 'number' ? raw : Number(raw)
+  if (num === 12 || num === 15) return num
+  return 10
+}
+
+const EFFORT_CONFIG: Record<
+  ReasoningEffort,
+  { label: string; level: DifficultyLevel; promptScale: number; outputScale: number; ttftFactor: number }
+> = {
+  low: { label: 'Low', level: 1, promptScale: 0.85, outputScale: 0.65, ttftFactor: 0.8 },
+  medium: { label: 'Medium', level: 2, promptScale: 1, outputScale: 1, ttftFactor: 1 },
+  high: { label: 'High', level: 3, promptScale: 1.25, outputScale: 1.65, ttftFactor: 1.35 },
+  extra: { label: 'Extra', level: 4, promptScale: 1.5, outputScale: 2.3, ttftFactor: 1.75 },
+  max: { label: 'Max', level: 5, promptScale: 1.85, outputScale: 3.2, ttftFactor: 2.25 }
+}
+
+interface WorkflowDifficultyTier {
+  level: DifficultyLevel
+  shortLabel: string
+  label: string
+  classes: string
+  totalIterations: number
+}
+
+function getWorkflowDifficulty(wf: WorkflowPreset): WorkflowDifficultyTier {
+  const id = (wf.id ?? '').toLowerCase()
+  const name = (wf.name ?? '').toLowerCase()
+  const badge = (wf.badge ?? '').toLowerCase()
+  const totalIterations = wf.steps.reduce((acc, s) => acc + (s.iterations || 1), 0)
+  const hasIo = wf.steps.some(s => (s.externalIoSeconds ?? 0) > 0)
+
+  const isFanOut =
+    id.includes('research') ||
+    id.includes('fan-out') ||
+    id.includes('fanout') ||
+    name.includes('fan-out') ||
+    name.includes('fanout') ||
+    badge.includes('fan-out')
+
+  const isDevLoop =
+    !isFanOut &&
+    (id.includes('dev-loop') || id.includes('loop') || name.includes('loop'))
+
+  if (wf.kind === 'chat' || wf.steps.length <= 1) {
+    return {
+      level: 1,
+      shortLabel: 'L1 · Base',
+      label: 'Single-turn',
+      classes: 'border-slate-700 bg-slate-800/90 text-slate-300',
+      totalIterations
+    }
+  }
+  if (isDevLoop || (!isFanOut && totalIterations >= 8)) {
+    return {
+      level: 5,
+      shortLabel: 'L5 · Loop',
+      label: 'Agente iterativo',
+      classes: 'border-rose-500/40 bg-rose-500/15 text-rose-300',
+      totalIterations
+    }
+  }
+  if (isFanOut || totalIterations >= 5) {
+    return {
+      level: 4,
+      shortLabel: 'L4 · Fan-out',
+      label: 'Ricerca parallela',
+      classes: 'border-amber-500/40 bg-amber-500/15 text-amber-300',
+      totalIterations
+    }
+  }
+  if (wf.steps.length >= 4) {
+    return {
+      level: 3,
+      shortLabel: 'L3 · Review',
+      label: 'Agente strutturato',
+      classes: 'border-sky-500/40 bg-sky-500/15 text-sky-300',
+      totalIterations
+    }
+  }
+  return {
+    level: 2,
+    shortLabel: hasIo ? 'L2 · RAG' : 'L2 · Flow',
+    label: 'Multi-step guidato',
+    classes: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
+    totalIterations
+  }
+}
+
+interface CombinedDifficulty {
+  score: number
+  label: string
+  shortLabel: string
+  classes: string
+}
+
+function getCombinedDifficulty(
+  pipelineTier: DifficultyLevel,
+  effort: ReasoningEffort
+): CombinedDifficulty {
+  const effortLevel = EFFORT_CONFIG[effort].level
+  const score = pipelineTier + effortLevel
+
+  if (score <= 3) {
+    return {
+      score,
+      label: 'Bassa',
+      shortLabel: 'Diff · Bassa',
+      classes: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+    }
+  }
+  if (score <= 5) {
+    return {
+      score,
+      label: 'Moderata',
+      shortLabel: 'Diff · Mod',
+      classes: 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+    }
+  }
+  if (score <= 7) {
+    return {
+      score,
+      label: 'Alta',
+      shortLabel: 'Diff · Alta',
+      classes: 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+    }
+  }
+  if (score <= 9) {
+    return {
+      score,
+      label: 'Molto alta',
+      shortLabel: 'Diff · 4/5',
+      classes: 'border-orange-500/40 bg-orange-500/15 text-orange-300'
+    }
+  }
+  return {
+    score,
+    label: 'Estrema',
+    shortLabel: 'Diff · Max',
+    classes: 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+  }
+}
+
 const psuTier = ref<PsuTier>(normalizePsuTier(route.query.psu, 'gold'))
 const priceAggregator = ref<PriceAggregator>('idealo')
+const reasoningEffort = ref<ReasoningEffort>(normalizeEffort(route.query.effort))
+const replaySpeed = ref<ReplaySpeed>(normalizeReplaySpeed(route.query.speed))
 
 const workflowId = ref<string>(
   typeof route.query.wf === 'string'
@@ -119,6 +277,31 @@ const workflowId = ref<string>(
 )
 
 const activeWorkflow = computed(() => getWorkflowPresetById(workflowId.value))
+const activeWorkflowDifficulty = computed(() => getWorkflowDifficulty(activeWorkflow.value))
+const combinedDifficulty = computed(() =>
+  getCombinedDifficulty(activeWorkflowDifficulty.value.level, reasoningEffort.value)
+)
+
+const effectiveWorkflow = computed<WorkflowPreset>(() => {
+  const cfg = EFFORT_CONFIG[reasoningEffort.value]
+  const promptMult = DX_LOAD_FACTOR * cfg.promptScale
+  const outputMult = DX_LOAD_FACTOR * cfg.outputScale
+
+  return {
+    ...activeWorkflow.value,
+    steps: activeWorkflow.value.steps.map(step => ({
+      ...step,
+      promptTokens:
+        step.promptTokens > 0 ? Math.max(1, Math.round(step.promptTokens * promptMult)) : 0,
+      outputTokens:
+        step.outputTokens > 0 ? Math.max(1, Math.round(step.outputTokens * outputMult)) : 0,
+      externalIoSeconds:
+        typeof step.externalIoSeconds === 'number'
+          ? Number((step.externalIoSeconds * DX_LOAD_FACTOR).toFixed(3))
+          : undefined
+    }))
+  }
+})
 
 const initialFallbackId =
   selectableHardwarePresets.value[0]?.id ?? allHardwarePresets.value[0]?.id ?? fallbackHardware.id
@@ -183,7 +366,7 @@ const contextTokens = ref<number>(
 )
 
 const promptTokens = computed(() => {
-  const firstModelStep = activeWorkflow.value.steps.find(s => s.promptTokens > 0 || s.outputTokens > 0)
+  const firstModelStep = effectiveWorkflow.value.steps.find(s => s.promptTokens > 0 || s.outputTokens > 0)
   return firstModelStep?.promptTokens ?? 512
 })
 
@@ -233,7 +416,7 @@ const estB = computed(() => {
 
 const simA = computed(() =>
   simulateWorkflowForLane({
-    preset: activeWorkflow.value,
+    preset: effectiveWorkflow.value,
     hardware: hwA.value,
     activeModel: activeModel.value,
     modelCatalog: modelPresets,
@@ -245,7 +428,7 @@ const simA = computed(() =>
 
 const simB = computed(() =>
   simulateWorkflowForLane({
-    preset: activeWorkflow.value,
+    preset: effectiveWorkflow.value,
     hardware: hwB.value,
     activeModel: activeModel.value,
     modelCatalog: modelPresets,
@@ -364,12 +547,14 @@ function onProfileCreated(profile: HardwareProfile, lane: 'a' | 'b') {
 }
 
 function runBoth() {
+  const ttftFactor = EFFORT_CONFIG[reasoningEffort.value].ttftFactor
+  runCounter.value += 1
   isStreaming.value = true
   if (estA.value) {
-    streamerA.start?.(samplePromptResponse, estA.value.tps, estA.value.ttftSeconds)
+    streamerA.start?.(samplePromptResponse, estA.value.tps, estA.value.ttftSeconds * ttftFactor)
   }
   if (estB.value) {
-    streamerB.start?.(samplePromptResponse, estB.value.tps, estB.value.ttftSeconds)
+    streamerB.start?.(samplePromptResponse, estB.value.tps, estB.value.ttftSeconds * ttftFactor)
   }
 }
 
@@ -402,6 +587,14 @@ function syncLaneIdsFromQuery() {
   if (typeof route.query.wf === 'string') {
     workflowId.value = getWorkflowPresetById(route.query.wf).id
   }
+
+  if (typeof route.query.effort === 'string') {
+    reasoningEffort.value = normalizeEffort(route.query.effort)
+  }
+
+  if (typeof route.query.speed === 'string') {
+    replaySpeed.value = normalizeReplaySpeed(route.query.speed)
+  }
 }
 
 watch(maxContextForModel, (maxCtx) => {
@@ -411,7 +604,7 @@ watch(maxContextForModel, (maxCtx) => {
   }
 })
 
-watch([hwAId, hwBId, modelId, workflowId], () => {
+watch([hwAId, hwBId, modelId, workflowId, reasoningEffort], () => {
   if (!isHydrated.value) return
   stopBoth()
 })
@@ -430,8 +623,8 @@ onUnmounted(() => {
 })
 
 watch(
-  [hwAId, hwBId, modelId, contextTokens, psuTier, workflowId],
-  ([a, b, model, ctx, psu, wf]) => {
+  [hwAId, hwBId, modelId, contextTokens, psuTier, workflowId, reasoningEffort, replaySpeed],
+  ([a, b, model, ctx, psu, wf, effort, speed]) => {
     if (!isHydrated.value || !a || !b) return
     const nextQuery = {
       ...route.query,
@@ -440,7 +633,9 @@ watch(
       model,
       ctx: String(ctx),
       psu,
-      wf
+      wf,
+      effort,
+      speed: String(speed)
     }
     if (
       route.query.a === nextQuery.a &&
@@ -448,7 +643,9 @@ watch(
       route.query.model === nextQuery.model &&
       route.query.ctx === nextQuery.ctx &&
       route.query.psu === nextQuery.psu &&
-      route.query.wf === nextQuery.wf
+      route.query.wf === nextQuery.wf &&
+      route.query.effort === nextQuery.effort &&
+      route.query.speed === nextQuery.speed
     ) {
       return
     }
@@ -467,22 +664,79 @@ watch(
         </div>
 
         <div class="flex flex-wrap items-center gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <label
+              class="flex items-center gap-2 text-xs text-slate-300"
+              :title="activeWorkflow.description"
+            >
+              <span>Pipeline</span>
+              <select
+                v-model="workflowId"
+                class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
+              >
+                <option
+                  v-for="wf in WORKFLOW_PRESETS"
+                  :key="wf.id"
+                  :value="wf.id"
+                >
+                  {{ wf.name }} ({{ wf.badge }})
+                </option>
+              </select>
+            </label>
+
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span
+                class="rounded-md border px-2 py-1 text-[11px] font-medium"
+                :class="activeWorkflowDifficulty.classes"
+                :title="`Pipeline (${activeWorkflow.id}, kind=${activeWorkflow.kind}, iter=${activeWorkflowDifficulty.totalIterations}): ${activeWorkflowDifficulty.label}`"
+              >
+                {{ activeWorkflowDifficulty.shortLabel }}
+              </span>
+              <span
+                class="rounded-md border border-slate-700 bg-slate-800/90 px-2 py-1 text-[11px] font-medium text-slate-200"
+                :title="`Effort: ${EFFORT_CONFIG[reasoningEffort].label}`"
+              >
+                Effort · {{ EFFORT_CONFIG[reasoningEffort].label }}
+              </span>
+              <span
+                class="rounded-md border px-2 py-1 text-[11px] font-medium"
+                :class="combinedDifficulty.classes"
+                :title="`Difficoltà combinata (${combinedDifficulty.score}/10): ${combinedDifficulty.label}`"
+              >
+                {{ combinedDifficulty.shortLabel }}
+              </span>
+            </div>
+          </div>
+
           <label
             class="flex items-center gap-2 text-xs text-slate-300"
-            :title="activeWorkflow.description"
+            title="Velocità di emulazione visiva rispetto al tempo macchina"
           >
-            <span>Pipeline</span>
+            <span>Replay</span>
             <select
-              v-model="workflowId"
+              v-model.number="replaySpeed"
               class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
             >
-              <option
-                v-for="wf in WORKFLOW_PRESETS"
-                :key="wf.id"
-                :value="wf.id"
-              >
-                {{ wf.name }} ({{ wf.badge }})
-              </option>
+              <option :value="10">10×</option>
+              <option :value="12">12×</option>
+              <option :value="15">15×</option>
+            </select>
+          </label>
+
+          <label
+            class="flex items-center gap-2 text-xs text-slate-300"
+            title="Modula token di prefill/decode e TTFT per simulare il livello di ragionamento"
+          >
+            <span>Effort</span>
+            <select
+              v-model="reasoningEffort"
+              class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
+            >
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="extra">Extra</option>
+              <option value="max">Max</option>
             </select>
           </label>
 
@@ -668,6 +922,8 @@ watch(
           lane="a"
           :simulation="simA"
           :visual-max-sec="visualMaxSec"
+          :replay-speed="replaySpeed"
+          :run-id="runCounter"
           :stream-output="streamerA?.output?.value || ''"
           stream-placeholder='Premi "Avvia A/B" per simulare lo streaming su Lane A...'
           :is-running="isStreaming"
@@ -799,6 +1055,8 @@ watch(
           lane="b"
           :simulation="simB"
           :visual-max-sec="visualMaxSec"
+          :replay-speed="replaySpeed"
+          :run-id="runCounter"
           :stream-output="streamerB?.output?.value || ''"
           stream-placeholder='Premi "Avvia A/B" per simulare lo streaming su Lane B...'
           :is-running="isStreaming"

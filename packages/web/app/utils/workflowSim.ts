@@ -247,7 +247,15 @@ export function simulateWorkflowForLane(params: {
     const decodeSecPerIter =
       est && outputTokens > 0 ? outputTokens / tps : 0
 
-    const prefillSec = Number((prefillSecPerIter * iterations).toFixed(2))
+    const carryRatio =
+      typeof step.carryContextRatio === 'number' && Number.isFinite(step.carryContextRatio)
+        ? Math.min(1, Math.max(0, step.carryContextRatio))
+        : 0
+
+    const repeatPrefillScale = iterations > 1 ? 1 - carryRatio * 0.65 : 1
+    const effectivePrefillIterations = 1 + (iterations - 1) * repeatPrefillScale
+
+    const prefillSec = Number((prefillSecPerIter * effectivePrefillIterations).toFixed(2))
     const decodeSec = Number((decodeSecPerIter * iterations).toFixed(2))
 
     const externalIoPerIter = finiteNonNegative(step.externalIoSeconds, 0)
@@ -269,11 +277,6 @@ export function simulateWorkflowForLane(params: {
 
     const totalPromptTokens = promptTokens * iterations
     const totalOutputTokens = outputTokens * iterations
-
-    const carryRatio =
-      typeof step.carryContextRatio === 'number' && Number.isFinite(step.carryContextRatio)
-        ? Math.min(1, Math.max(0, step.carryContextRatio))
-        : 0
 
     if (hasModelWork) {
       carriedContextTokens = Math.min(

@@ -10,14 +10,24 @@ const props = withDefaults(
     isRunning?: boolean
     loopPlayback?: boolean
     visualMaxSec?: number
+    replaySpeed?: number // 10 | 12 | 15 (default 10)
+    runId?: number
   }>(),
   {
     streamPlaceholder: 'Premi "Avvia A/B" per simulare...',
     isRunning: false,
     loopPlayback: false,
-    visualMaxSec: undefined
+    visualMaxSec: undefined,
+    replaySpeed: 10,
+    runId: 0
   }
 )
+
+function computeStepDurationMs(step: SimulatedWorkflowStep): number {
+  const speed = Math.max(1, Number.isFinite(props.replaySpeed) ? props.replaySpeed : 10)
+  const rawMs = ((step.totalSec || 0.25) / speed) * 1000
+  return Math.max(250, Math.round(rawMs))
+}
 
 type ViewMode = 'diagram' | 'output' | 'split'
 
@@ -36,29 +46,13 @@ function clearReplayTimer() {
   }
 }
 
-function computeVisualBudgetMs(): number {
-  const ownTotal = Math.max(0.1, Number.isFinite(props.simulation.totalWallSec) ? props.simulation.totalWallSec : 1)
-  const refTotal =
-    typeof props.visualMaxSec === 'number' && Number.isFinite(props.visualMaxSec) && props.visualMaxSec > 0
-      ? Math.max(ownTotal, props.visualMaxSec)
-      : ownTotal
-
-  const maxBudgetMs = 14000
-  const minBudgetMs = 1200
-  const ratio = Math.max(0.12, Math.min(1, ownTotal / refTotal))
-  return Math.round(Math.max(minBudgetMs, maxBudgetMs * ratio))
-}
-
 function scheduleNextStep(token: number) {
   clearReplayTimer()
   if (!props.isRunning || isCompleted.value || !props.simulation.steps.length) return
 
   const steps = props.simulation.steps
   const current = steps[activeStepIdx.value] ?? steps[0]
-  const total = Math.max(0.1, Number.isFinite(props.simulation.totalWallSec) ? props.simulation.totalWallSec : 1)
-  const budgetMs = computeVisualBudgetMs()
-  const share = Math.max(0.12, (current?.totalSec || 1) / total)
-  const durationMs = Math.max(250, Math.round(budgetMs * share))
+  const durationMs = computeStepDurationMs(current)
 
   replayTimer = setTimeout(() => {
     if (token !== runToken || !props.isRunning) return
@@ -78,8 +72,8 @@ function scheduleNextStep(token: number) {
 }
 
 watch(
-  () => props.isRunning,
-  (running) => {
+  [() => props.isRunning, () => props.runId],
+  ([running]) => {
     runToken += 1
     const currentToken = runToken
     clearReplayTimer()
@@ -95,6 +89,14 @@ watch(
     }
   },
   { immediate: true }
+)
+
+watch(
+  () => props.replaySpeed,
+  () => {
+    if (!props.isRunning || isCompleted.value || !props.simulation.steps.length) return
+    scheduleNextStep(runToken)
+  }
 )
 
 watch(
@@ -161,7 +163,11 @@ const accent = computed(() =>
 )
 
 function stepPercent(step: SimulatedWorkflowStep): number {
-  const total = Math.max(props.simulation.totalWallSec, 0.01)
+  const refTotal =
+    typeof props.visualMaxSec === 'number' && Number.isFinite(props.visualMaxSec) && props.visualMaxSec > 0
+      ? Math.max(props.simulation.totalWallSec, props.visualMaxSec)
+      : props.simulation.totalWallSec
+  const total = Math.max(refTotal, 0.01)
   return Math.max(6, Math.min(100, Math.round((step.totalSec / total) * 100)))
 }
 
@@ -216,6 +222,9 @@ function connectorStroke(stepIdx: number, step: SimulatedWorkflowStep): string {
         </span>
         <span class="text-slate-500">·</span>
         <span class="text-slate-400">{{ simulation.totalWh }} Wh</span>
+        <span class="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+          Replay {{ replaySpeed }}×
+        </span>
         <span
           v-if="isActivelyRunning"
           class="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300"

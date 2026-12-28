@@ -127,7 +127,7 @@ export function useInferenceMath() {
     if (hardware.mode === 'unified') {
       regime = 'unified'
       baseBandwidthGBs = Math.max(vramBandwidthGBs, ramBandwidthGBs)
-      regimeEfficiency = 0.72
+      regimeEfficiency = fitsInMemory ? 0.85 : 0.62
       offloadPenalty = fitsInMemory ? 1 : clamp(0.35 + poolRatio * 0.4, 0.35, 0.85)
     } else if (hardware.mode === 'cpu-only' || vramGb <= 0) {
       regime = 'cpu-only'
@@ -150,20 +150,18 @@ export function useInferenceMath() {
       const safeGpuBw = Math.max(1, vramBandwidthGBs * dualGpuShareBoost)
       const safeRamBw = Math.max(1, ramBandwidthGBs)
 
-      // Contesa PCIe / serializzazione quando parte dei pesi o del KV cache finisce su RAM.
-      const pcieContention = 1.15 + offloadFraction * 0.25
+      const pcieContention = 1.35 + offloadFraction * 0.65
       const componentTime =
         gpuFraction / safeGpuBw + (offloadFraction * pcieContention) / safeRamBw
 
-      // Banda equivalente a componenti (inverso del tempo per GB letto).
       baseBandwidthGBs = componentTime > 0 ? 1 / componentTime : safeRamBw
-      regimeEfficiency = 0.76
+      regimeEfficiency = clamp(0.72 - offloadFraction * 0.25, 0.42, 0.72)
 
       if (fitsInMemory) {
-        offloadPenalty = clamp(0.88 - offloadFraction * 0.22, 0.62, 0.9)
+        offloadPenalty = clamp(0.78 - offloadFraction * 0.32, 0.42, 0.82)
       } else {
-        const baseHybridFactor = clamp(0.84 - offloadFraction * 0.2, 0.58, 0.86)
-        offloadPenalty = clamp(baseHybridFactor * (0.5 + poolRatio * 0.5), 0.32, 0.82)
+        const baseHybridFactor = clamp(0.72 - offloadFraction * 0.28, 0.38, 0.75)
+        offloadPenalty = clamp(baseHybridFactor * (0.45 + poolRatio * 0.55), 0.25, 0.72)
       }
     }
 
