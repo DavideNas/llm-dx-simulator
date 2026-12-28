@@ -9,13 +9,27 @@ export interface ComponentPriceLink {
   url: string
 }
 
+function normalizeQuery(raw: string): string {
+  return raw
+    .replace(/★/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 export function buildAggregatorUrl(query: string, aggregator: PriceAggregator): string {
-  const q = encodeURIComponent(query.trim())
+  const cleaned = normalizeQuery(query)
+  if (!cleaned) {
+    if (aggregator === 'geizhals') return 'https://geizhals.de/'
+    if (aggregator === 'trovaprezzi') return 'https://www.trovaprezzi.it/'
+    return 'https://www.idealo.it/'
+  }
+
+  const q = encodeURIComponent(cleaned)
   if (aggregator === 'geizhals') {
     return `https://geizhals.de/?fs=${q}&view=list`
   }
   if (aggregator === 'trovaprezzi') {
-    return `https://www.trovaprezzi.it/ricerca?q=${q}`
+    return `https://www.trovaprezzi.it/categoria.aspx?id=-1&libera=${q}`
   }
   return `https://www.idealo.it/risultati.html?q=${q}`
 }
@@ -25,8 +39,7 @@ function cleanGpuLabel(raw: string): string {
 }
 
 function splitCustomRigName(name: string): { gpu?: string; cpu?: string } {
-  const parts = name
-    .replace(/^★\s*/, '')
+  const parts = normalizeQuery(name)
     .split('+')
     .map(p => p.trim())
     .filter(Boolean)
@@ -49,7 +62,7 @@ function inferRamType(hw: HardwareProfile): string {
 }
 
 function buildSingleSystemQuery(hw: HardwareProfile): string {
-  const cleanName = hw.name.replace(/^★\s*/, '').trim()
+  const cleanName = normalizeQuery(hw.name)
   const looksLikeDesktopRig =
     /\b(9950x|9800x3d|14900k|285k|5090|4090)\b/i.test(cleanName) &&
     cleanName.includes('+')
@@ -76,7 +89,7 @@ export function getHardwareComponentLinks(
     hw.mode === 'cpu-only' || /raspberry\s*pi/i.test(hw.name)
 
   if (isEdgeSbc) {
-    const query = hw.name.replace(/^★\s*/, '').trim()
+    const query = normalizeQuery(hw.name)
     return [
       {
         role: 'SBC',

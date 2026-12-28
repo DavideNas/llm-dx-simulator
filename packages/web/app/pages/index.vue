@@ -1,8 +1,15 @@
 <script setup lang="ts">
 import { modelGroups, modelPresets } from '~/data/modelPresets'
+import {
+  DEFAULT_WORKFLOW_ID,
+  WORKFLOW_PRESETS,
+  getWorkflowPresetById
+} from '~/data/workflowPresets'
 import { useInferenceMath } from '~/composables/useInferenceMath'
 import { useTokenStreamer } from '~/composables/useTokenStreamer'
 import RigSetupModal from '~/components/RigSetupModal.vue'
+import WorkflowLaneView from '~/components/WorkflowLaneView.vue'
+import { simulateWorkflowForLane } from '~/utils/workflowSim'
 
 import hardwarePresetsJson from '~/data/hardwarePresets.json'
 import type { HardwareProfile } from '~/types/simulator'
@@ -31,6 +38,7 @@ const jsonPresetIds = new Set(basePresets.map(p => p.id))
 
 const customPresets = ref<CustomPresetRecord[]>([])
 const isHydrated = ref(false)
+const isStreaming = ref(false)
 
 const fallbackHardware: CustomPresetRecord = {
   id: 'fallback-rig',
@@ -64,13 +72,11 @@ function safeExternalUrl(rawUrl: string | undefined): string {
   }
 }
 
-// Lookup completo (include JSON e default-only per query URL, link e modale)
 const allHardwarePresets = computed<CustomPresetRecord[]>(() => {
   const combined: CustomPresetRecord[] = [...customPresets.value, ...basePresets]
   return combined.length ? combined : [fallbackHardware]
 })
 
-// Tendina A/B: mostra tutti i custom (anche Mac/Laptop/Edge) ed esclude i preset base del JSON
 const selectableHardwarePresets = computed<CustomPresetRecord[]>(() => {
   const customOnly = customPresets.value.filter(p => !jsonPresetIds.has(p.id))
   if (customOnly.length) return customOnly
@@ -105,6 +111,14 @@ export function planOffload(vramGb: number, weightGb: number) {
 
 const psuTier = ref<PsuTier>(normalizePsuTier(route.query.psu, 'gold'))
 const priceAggregator = ref<PriceAggregator>('idealo')
+
+const workflowId = ref<string>(
+  typeof route.query.wf === 'string'
+    ? getWorkflowPresetById(route.query.wf).id
+    : DEFAULT_WORKFLOW_ID
+)
+
+const activeWorkflow = computed(() => getWorkflowPresetById(workflowId.value))
 
 const initialFallbackId =
   selectableHardwarePresets.value[0]?.id ?? allHardwarePresets.value[0]?.id ?? fallbackHardware.id
@@ -168,7 +182,10 @@ const contextTokens = ref<number>(
     : clampContextToModel(16384, maxContextForModel.value)
 )
 
-const promptTokens = ref<number>(512)
+const promptTokens = computed(() => {
+  const firstModelStep = activeWorkflow.value.steps.find(s => s.promptTokens > 0 || s.outputTokens > 0)
+  return firstModelStep?.promptTokens ?? 512
+})
 
 const hwA = computed<CustomPresetRecord>(
   () => allHardwarePresets.value.find(h => h.id === hwAId.value) ?? selectableHardwarePresets.value[0] ?? fallbackHardware
@@ -214,6 +231,34 @@ const estB = computed(() => {
   )
 })
 
+const simA = computed(() =>
+  simulateWorkflowForLane({
+    preset: activeWorkflow.value,
+    hardware: hwA.value,
+    activeModel: activeModel.value,
+    modelCatalog: modelPresets,
+    baseContextTokens: contextTokens.value,
+    psuTier: psuTier.value,
+    estimateInference
+  })
+)
+
+const simB = computed(() =>
+  simulateWorkflowForLane({
+    preset: activeWorkflow.value,
+    hardware: hwB.value,
+    activeModel: activeModel.value,
+    modelCatalog: modelPresets,
+    baseContextTokens: contextTokens.value,
+    psuTier: psuTier.value,
+    estimateInference
+  })
+)
+
+const visualMaxSec = computed(() =>
+  Math.max(simA.value.totalWallSec, simB.value.totalWallSec)
+)
+
 const anyLaneUsesAtxPsu = computed(() =>
   Boolean(estA.value?.usesAtxPsu || estB.value?.usesAtxPsu)
 )
@@ -252,7 +297,6 @@ const rawStreamerB = typeof useTokenStreamer === 'function' ? useTokenStreamer()
 const streamerA = rawStreamerA ?? createFallbackStreamer()
 const streamerB = rawStreamerB ?? createFallbackStreamer()
 
-// Stato popup configurazione hardware
 const isRigModalOpen = ref(false)
 const modalLane = ref<'a' | 'b'>('a')
 const editingPreset = ref<CustomPresetRecord | null>(null)
@@ -284,9 +328,7 @@ function deletePresetFor(lane: 'a' | 'b') {
   const current = lane === 'a' ? hwA.value : hwB.value
   if (!current?.isCustom) return
 
-  if (!confirmDeletePreset(current.name)) {
-    return
-  }
+  if (!confirmDeletePreset(current.name)) return
 
   try {
     customPresets.value = deleteCustomPreset(current.id)
@@ -302,11 +344,8 @@ function deletePresetFor(lane: 'a' | 'b') {
     allHardwarePresets.value[0]?.id ??
     fallbackHardware.id
 
-  if (lane === 'a') {
-    hwAId.value = nextId
-  } else {
-    hwBId.value = nextId
-  }
+  if (lane === 'a') hwAId.value = nextId
+  else hwBId.value = nextId
 
   if (editingPreset.value?.id === current.id) {
     editingPreset.value = null
@@ -320,14 +359,12 @@ function onProfileCreated(profile: HardwareProfile, lane: 'a' | 'b') {
     ? profile.id
     : selectableHardwarePresets.value[0]?.id ?? profile.id
 
-  if (lane === 'a') {
-    hwAId.value = targetId
-  } else {
-    hwBId.value = targetId
-  }
+  if (lane === 'a') hwAId.value = targetId
+  else hwBId.value = targetId
 }
 
 function runBoth() {
+  isStreaming.value = true
   if (estA.value) {
     streamerA.start?.(samplePromptResponse, estA.value.tps, estA.value.ttftSeconds)
   }
@@ -337,6 +374,7 @@ function runBoth() {
 }
 
 function stopBoth() {
+  isStreaming.value = false
   streamerA.stop?.()
   streamerB.stop?.()
 }
@@ -360,6 +398,10 @@ function syncLaneIdsFromQuery() {
   if (typeof route.query.psu === 'string') {
     psuTier.value = normalizePsuTier(route.query.psu, 'gold')
   }
+
+  if (typeof route.query.wf === 'string') {
+    workflowId.value = getWorkflowPresetById(route.query.wf).id
+  }
 }
 
 watch(maxContextForModel, (maxCtx) => {
@@ -367,6 +409,11 @@ watch(maxContextForModel, (maxCtx) => {
     const valid = contextOptions.value
     contextTokens.value = valid[valid.length - 1] ?? maxCtx
   }
+})
+
+watch([hwAId, hwBId, modelId, workflowId], () => {
+  if (!isHydrated.value) return
+  stopBoth()
 })
 
 onMounted(() => {
@@ -378,40 +425,67 @@ onMounted(() => {
   isHydrated.value = true
 })
 
-watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu]) => {
-  if (!isHydrated.value || !a || !b) return
-  const nextQuery = {
-    ...route.query,
-    a,
-    b,
-    model,
-    ctx: String(ctx),
-    psu
-  }
-  if (
-    route.query.a === nextQuery.a &&
-    route.query.b === nextQuery.b &&
-    route.query.model === nextQuery.model &&
-    route.query.ctx === nextQuery.ctx &&
-    route.query.psu === nextQuery.psu
-  ) {
-    return
-  }
-  router.replace({ query: nextQuery }).catch(() => {})
+onUnmounted(() => {
+  stopBoth()
 })
+
+watch(
+  [hwAId, hwBId, modelId, contextTokens, psuTier, workflowId],
+  ([a, b, model, ctx, psu, wf]) => {
+    if (!isHydrated.value || !a || !b) return
+    const nextQuery = {
+      ...route.query,
+      a,
+      b,
+      model,
+      ctx: String(ctx),
+      psu,
+      wf
+    }
+    if (
+      route.query.a === nextQuery.a &&
+      route.query.b === nextQuery.b &&
+      route.query.model === nextQuery.model &&
+      route.query.ctx === nextQuery.ctx &&
+      route.query.psu === nextQuery.psu &&
+      route.query.wf === nextQuery.wf
+    ) {
+      return
+    }
+    router.replace({ query: nextQuery }).catch(() => {})
+  }
+)
 </script>
 
 <template>
   <div id="top" class="min-h-screen bg-slate-950 text-slate-100">
-    <!-- Top Control Bar -->
     <header class="sticky top-0 z-20 border-b border-slate-800 bg-slate-900/80 backdrop-blur">
       <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3">
         <div>
           <h1 class="text-lg font-semibold tracking-tight text-white">LLM DX Simulator</h1>
-          <p class="text-xs text-slate-400">Confronto A/B su banda, regimi di memoria, TTFT e TPS</p>
+          <p class="text-xs text-slate-400">Confronto A/B su banda, regimi di memoria, TTFT e pipeline</p>
         </div>
 
         <div class="flex flex-wrap items-center gap-3">
+          <label
+            class="flex items-center gap-2 text-xs text-slate-300"
+            :title="activeWorkflow.description"
+          >
+            <span>Pipeline</span>
+            <select
+              v-model="workflowId"
+              class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
+            >
+              <option
+                v-for="wf in WORKFLOW_PRESETS"
+                :key="wf.id"
+                :value="wf.id"
+              >
+                {{ wf.name }} ({{ wf.badge }})
+              </option>
+            </select>
+          </label>
+
           <label class="flex items-center gap-2 text-xs text-slate-300">
             <span>Modello</span>
             <select
@@ -510,7 +584,6 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
       </div>
     </header>
 
-    <!-- Split Screen A/B -->
     <main class="mx-auto grid max-w-7xl grid-cols-1 gap-4 p-4 lg:grid-cols-2">
       <!-- Lane A -->
       <section class="flex flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60">
@@ -557,10 +630,7 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <span
-              v-if="estA"
-              class="text-[11px] text-slate-400"
-            >
+            <span v-if="estA" class="text-[11px] text-slate-400">
               {{ estA.requiredMemoryGb }} / {{ poolGbFor(hwA) }} GB
             </span>
             <span
@@ -594,7 +664,14 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
           </div>
         </div>
 
-        <pre class="min-h-[300px] flex-1 overflow-auto whitespace-pre-wrap p-4 font-mono text-xs leading-relaxed text-slate-200">{{ streamerA?.output?.value || 'Premi "Avvia A/B" per simulare lo streaming su Lane A...' }}</pre>
+        <WorkflowLaneView
+          lane="a"
+          :simulation="simA"
+          :visual-max-sec="visualMaxSec"
+          :stream-output="streamerA?.output?.value || ''"
+          stream-placeholder='Premi "Avvia A/B" per simulare lo streaming su Lane A...'
+          :is-running="isStreaming"
+        />
 
         <div class="flex items-center justify-between border-t border-slate-800/80 bg-slate-950/30 px-4 py-2.5">
           <span class="text-[11px] text-slate-400">Setup rapido o personalizzato</span>
@@ -684,10 +761,7 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <span
-              v-if="estB"
-              class="text-[11px] text-slate-400"
-            >
+            <span v-if="estB" class="text-[11px] text-slate-400">
               {{ estB.requiredMemoryGb }} / {{ poolGbFor(hwB) }} GB
             </span>
             <span
@@ -721,7 +795,14 @@ watch([hwAId, hwBId, modelId, contextTokens, psuTier], ([a, b, model, ctx, psu])
           </div>
         </div>
 
-        <pre class="min-h-[300px] flex-1 overflow-auto whitespace-pre-wrap p-4 font-mono text-xs leading-relaxed text-slate-200">{{ streamerB?.output?.value || 'Premi "Avvia A/B" per simulare lo streaming su Lane B...' }}</pre>
+        <WorkflowLaneView
+          lane="b"
+          :simulation="simB"
+          :visual-max-sec="visualMaxSec"
+          :stream-output="streamerB?.output?.value || ''"
+          stream-placeholder='Premi "Avvia A/B" per simulare lo streaming su Lane B...'
+          :is-running="isStreaming"
+        />
 
         <div class="flex items-center justify-between border-t border-slate-800/80 bg-slate-950/30 px-4 py-2.5">
           <span class="text-[11px] text-slate-400">Setup rapido o personalizzato</span>
