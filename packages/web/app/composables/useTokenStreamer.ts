@@ -57,7 +57,6 @@ export function useTokenStreamer() {
       isWaitingTtft.value = false
       streamStartMs = performance.now()
 
-      // Approssimazione pratica: ~4 caratteri per token per rendere leggibile il ritmo TPS
       const charsPerSecond = activeTps * 4
 
       const tick = (now: number) => {

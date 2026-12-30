@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { modelGroups, modelPresets } from '~/data/modelPresets'
 import {
+  AGENT_COUNT_MAX,
   DEFAULT_WORKFLOW_ID,
   WORKFLOW_PRESETS,
+  clampWorkflowAgents,
   getWorkflowPresetById,
   type WorkflowPreset
 } from '~/data/workflowPresets'
@@ -51,6 +53,9 @@ const isHydrated = ref(false)
 const isStreaming = ref(false)
 const runCounter = ref(0)
 const wheelSelectEnabled = ref(true)
+
+const startedStreamRunA = ref(0)
+const startedStreamRunB = ref(0)
 
 const fallbackHardware: CustomPresetRecord = {
   id: 'fallback-rig',
@@ -356,6 +361,24 @@ const combinedDifficulty = computed(() =>
   getCombinedDifficulty(activeWorkflowDifficulty.value.level, reasoningEffort.value)
 )
 
+const agentCount = ref<number>(
+  clampWorkflowAgents(activeWorkflow.value, route.query.agents)
+)
+
+const agentOptions = computed<number[]>(() => {
+  const wf = activeWorkflow.value
+  if (!wf.scalable || wf.maxAgents <= wf.minAgents) {
+    return [wf.defaultAgents]
+  }
+  const min = Math.max(1, wf.minAgents)
+  const max = Math.min(AGENT_COUNT_MAX, wf.maxAgents)
+  const list: number[] = []
+  for (let n = min; n <= max; n++) {
+    list.push(n)
+  }
+  return list
+})
+
 const derivedTaskType = computed<TaskType>(() => {
   const wf = activeWorkflow.value
   const id = (wf.id ?? '').toLowerCase()
@@ -581,7 +604,8 @@ const simA = computed(() =>
     modelCatalog: modelPresets,
     baseContextTokens: contextTokens.value,
     psuTier: psuTier.value,
-    estimateInference
+    estimateInference,
+    agentCount: agentCount.value
   })
 )
 
@@ -593,7 +617,8 @@ const simB = computed(() =>
     modelCatalog: modelPresets,
     baseContextTokens: contextTokens.value,
     psuTier: psuTier.value,
-    estimateInference
+    estimateInference,
+    agentCount: agentCount.value
   })
 )
 
@@ -629,7 +654,8 @@ function createFallbackStreamer() {
   return {
     output: ref(''),
     start: (_text: string, _tps: number, _ttft: number) => {},
-    stop: () => {}
+    stop: () => {},
+    reset: () => {}
   }
 }
 
@@ -638,6 +664,41 @@ const rawStreamerB = typeof useTokenStreamer === 'function' ? useTokenStreamer()
 
 const streamerA = rawStreamerA ?? createFallbackStreamer()
 const streamerB = rawStreamerB ?? createFallbackStreamer()
+
+function startLaneStream(lane: 'a' | 'b') {
+  const run = runCounter.value
+  if (run <= 0) return
+
+  const ttftFactor = EFFORT_CONFIG[reasoningEffort.value].ttftFactor
+  if (lane === 'a') {
+    if (startedStreamRunA.value === run) return
+    startedStreamRunA.value = run
+    if (estA.value) {
+      streamerA.start?.(samplePromptResponse, estA.value.tps, estA.value.ttftSeconds * ttftFactor)
+    }
+  } else {
+    if (startedStreamRunB.value === run) return
+    startedStreamRunB.value = run
+    if (estB.value) {
+      streamerB.start?.(samplePromptResponse, estB.value.tps, estB.value.ttftSeconds * ttftFactor)
+    }
+  }
+}
+
+function onLaneLastStepReached(payload: { lane: 'a' | 'b' }) {
+  if (!isStreaming.value) return
+  startLaneStream(payload.lane)
+}
+
+function onLaneReset(payload: { lane: 'a' | 'b'; reason: 'stop' | 'steps-change' }) {
+  if (payload.lane === 'a') {
+    startedStreamRunA.value = 0
+    streamerA.reset?.()
+  } else {
+    startedStreamRunB.value = 0
+    streamerB.reset?.()
+  }
+}
 
 const isRigModalOpen = ref(false)
 const modalLane = ref<'a' | 'b'>('a')
@@ -706,19 +767,23 @@ function onProfileCreated(profile: HardwareProfile, lane: 'a' | 'b') {
 }
 
 function runBoth() {
-  const ttftFactor = EFFORT_CONFIG[reasoningEffort.value].ttftFactor
   runCounter.value += 1
+  startedStreamRunA.value = 0
+  startedStreamRunB.value = 0
+  streamerA.reset?.()
+  streamerB.reset?.()
   isStreaming.value = true
-  if (estA.value) {
-    streamerA.start?.(samplePromptResponse, estA.value.tps, estA.value.ttftSeconds * ttftFactor)
-  }
-  if (estB.value) {
-    streamerB.start?.(samplePromptResponse, estB.value.tps, estB.value.ttftSeconds * ttftFactor)
+
+  if (!activeWorkflow.value.deferOutputUntilLastStep) {
+    startLaneStream('a')
+    startLaneStream('b')
   }
 }
 
 function stopBoth() {
   isStreaming.value = false
+  startedStreamRunA.value = 0
+  startedStreamRunB.value = 0
   streamerA.stop?.()
   streamerB.stop?.()
 }
@@ -747,6 +812,8 @@ function syncLaneIdsFromQuery() {
     workflowId.value = getWorkflowPresetById(route.query.wf).id
   }
 
+  agentCount.value = clampWorkflowAgents(activeWorkflow.value, route.query.agents)
+
   if (typeof route.query.effort === 'string') {
     reasoningEffort.value = normalizeEffort(route.query.effort)
   }
@@ -763,9 +830,15 @@ watch(maxContextForModel, (maxCtx) => {
   }
 })
 
-watch([hwAId, hwBId, modelId, workflowId, reasoningEffort], () => {
+watch(activeWorkflow, (wf) => {
+  agentCount.value = clampWorkflowAgents(wf, agentCount.value)
+})
+
+watch([hwAId, hwBId, modelId, workflowId, reasoningEffort, agentCount], () => {
   if (!isHydrated.value) return
   stopBoth()
+  streamerA.reset?.()
+  streamerB.reset?.()
 })
 
 onMounted(() => {
@@ -782,8 +855,8 @@ onUnmounted(() => {
 })
 
 watch(
-  [hwAId, hwBId, modelId, contextTokens, psuTier, workflowId, reasoningEffort, replaySpeed],
-  ([a, b, model, ctx, psu, wf, effort, speed]) => {
+  [hwAId, hwBId, modelId, contextTokens, psuTier, workflowId, agentCount, reasoningEffort, replaySpeed],
+  ([a, b, model, ctx, psu, wf, agents, effort, speed]) => {
     if (!isHydrated.value || !a || !b) return
     const nextQuery = {
       ...route.query,
@@ -793,6 +866,7 @@ watch(
       ctx: String(ctx),
       psu,
       wf,
+      agents: String(agents),
       effort,
       speed: String(speed)
     }
@@ -803,6 +877,7 @@ watch(
       route.query.ctx === nextQuery.ctx &&
       route.query.psu === nextQuery.psu &&
       route.query.wf === nextQuery.wf &&
+      route.query.agents === nextQuery.agents &&
       route.query.effort === nextQuery.effort &&
       route.query.speed === nextQuery.speed
     ) {
@@ -840,6 +915,35 @@ watch(
                   :value="wf.id"
                 >
                   {{ wf.name }} ({{ wf.badge }})
+                </option>
+              </select>
+            </label>
+
+            <label
+              class="flex items-center gap-2 text-xs text-slate-300"
+              :title="
+                activeWorkflow.scalable
+                  ? `Range pipeline: ${activeWorkflow.minAgents}–${activeWorkflow.maxAgents} agenti`
+                  : 'Pipeline lineare: numero agenti fisso'
+              "
+            >
+              <span>Agenti</span>
+              <select
+                v-model.number="agentCount"
+                :disabled="!activeWorkflow.scalable || agentOptions.length <= 1"
+                class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white disabled:cursor-not-allowed disabled:opacity-50"
+                @wheel="
+                  handleWheelCycle($event, agentOptions, agentCount, v => (agentCount = v), {
+                    disabled: !activeWorkflow.scalable || agentOptions.length <= 1
+                  })
+                "
+              >
+                <option
+                  v-for="n in agentOptions"
+                  :key="n"
+                  :value="n"
+                >
+                  {{ n }}
                 </option>
               </select>
             </label>
@@ -1125,9 +1229,13 @@ watch(
           :visual-max-sec="visualMaxSec"
           :replay-speed="replaySpeed"
           :run-id="runCounter"
+          :defer-output-until-last-step="activeWorkflow.deferOutputUntilLastStep"
+          :output-locked-message="activeWorkflow.outputLockedMessage"
           :stream-output="streamerA?.output?.value || ''"
           stream-placeholder='Premi "Avvia A/B" per simulare lo streaming su Lane A...'
           :is-running="isStreaming"
+          @last-step-reached="onLaneLastStepReached"
+          @reset="onLaneReset"
         />
 
         <div class="flex items-center justify-between border-t border-slate-800/80 bg-slate-950/30 px-4 py-2.5">
@@ -1270,9 +1378,13 @@ watch(
           :visual-max-sec="visualMaxSec"
           :replay-speed="replaySpeed"
           :run-id="runCounter"
+          :defer-output-until-last-step="activeWorkflow.deferOutputUntilLastStep"
+          :output-locked-message="activeWorkflow.outputLockedMessage"
           :stream-output="streamerB?.output?.value || ''"
           stream-placeholder='Premi "Avvia A/B" per simulare lo streaming su Lane B...'
           :is-running="isStreaming"
+          @last-step-reached="onLaneLastStepReached"
+          @reset="onLaneReset"
         />
 
         <div class="flex items-center justify-between border-t border-slate-800/80 bg-slate-950/30 px-4 py-2.5">

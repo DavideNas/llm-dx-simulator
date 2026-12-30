@@ -1,270 +1,331 @@
-export type WorkflowKind = 'chat' | 'pipeline'
+export type WorkflowKind = 'chat' | 'rag' | 'agent'
 
 export type WorkflowStepRole =
   | 'input'
   | 'router'
   | 'retrieval'
-  | 'generation'
+  | 'worker'
   | 'critic'
   | 'synthesis'
 
-export interface WorkflowStepDef {
+export interface WorkflowStepPreset {
   id: string
   label: string
   role: WorkflowStepRole
-  /** Token di prompt (prefill) per singola iterazione */
   promptTokens: number
-  /** Token generati (decode) per singola iterazione */
   outputTokens: number
-  /** Moltiplicatore del contesto base selezionato dall'utente (default: 1) */
-  contextMultiplier?: number
-  /** Numero di iterazioni sequenziali di questo nodo (es. loop di fix) */
-  iterations?: number
-  /** Percentuale (0..1) di KV/contesto ereditata dallo step precedente */
-  carryContextRatio?: number
-  /** Latenza esterna I/O (search, MCP, tool, sandbox) separata dal tempo LLM */
+  iterations: number
   externalIoSeconds?: number
-  /** Eventuale modello diverso da quello attivo nel simulatore */
-  modelOverrideId?: string
-  /** Breve nota tecnica mostrata nel pannello di ispezione del nodo */
+  transitionLabel?: string
   note?: string
+  scalable?: boolean
+  maxParallel?: number
+  contextMultiplier?: number
+  carryContextRatio?: number
+  modelOverrideId?: string
 }
+
+export type WorkflowStepDef = WorkflowStepPreset
 
 export interface WorkflowPreset {
   id: string
   name: string
-  kind: WorkflowKind
   badge: string
+  kind: WorkflowKind
   description: string
-  steps: WorkflowStepDef[]
+  minAgents: number
+  maxAgents: number
+  defaultAgents: number
+  scalable: boolean
+  deferOutputUntilLastStep: boolean
+  outputLockedMessage?: string
+  steps: WorkflowStepPreset[]
 }
+
+export const AGENT_COUNT_MIN = 2
+export const AGENT_COUNT_MAX = 12
 
 export const WORKFLOW_PRESETS: WorkflowPreset[] = [
   {
-    id: 'chat-simple',
+    id: 'chat-base',
     name: 'Chat / GenAI base',
+    badge: 'Single-turn',
     kind: 'chat',
-    badge: 'Single turn',
-    description:
-      'Confronto diretto su singolo prompt: prefill del contesto e generazione streaming della risposta.',
+    description: 'Flusso lineare prefill -> decode senza orchestrazione multi-agente.',
+    minAgents: 1,
+    maxAgents: 1,
+    defaultAgents: 1,
+    scalable: false,
+    deferOutputUntilLastStep: false,
     steps: [
       {
-        id: 'single-turn',
-        label: 'Risposta',
-        role: 'generation',
+        id: 'chat-turn',
+        label: 'Risposta diretta',
+        role: 'synthesis',
         promptTokens: 512,
-        outputTokens: 320,
-        contextMultiplier: 1,
+        outputTokens: 384,
         iterations: 1,
+        scalable: false,
+        maxParallel: 1,
+        contextMultiplier: 1,
         carryContextRatio: 0,
-        note: 'Singolo turno standard senza chiamate a tool esterni.'
+        note: 'Streaming immediato dopo TTFT.'
       }
     ]
   },
   {
-    id: 'rag-qa',
+    id: 'rag-grounded',
     name: 'RAG Grounded Q&A',
-    kind: 'pipeline',
-    badge: '3 step',
-    description:
-      'Classificazione della query, retrieval esterno di chunk e sintesi finale su contesto lungo.',
+    badge: 'RAG · 2-4',
+    kind: 'rag',
+    description: 'Riscrittura query, recupero vettoriale e sintesi ancorata alle fonti.',
+    minAgents: 2,
+    maxAgents: 4,
+    defaultAgents: 3,
+    scalable: true,
+    deferOutputUntilLastStep: true,
+    outputLockedMessage: 'In attesa di Vector Search e Sintesi Grounded...',
     steps: [
       {
-        id: 'rag-route',
+        id: 'query-rewrite',
         label: 'Query Rewrite',
         role: 'router',
-        promptTokens: 384,
-        outputTokens: 80,
-        contextMultiplier: 0.25,
+        promptTokens: 256,
+        outputTokens: 128,
         iterations: 1,
+        scalable: false,
+        maxParallel: 1,
+        contextMultiplier: 0.5,
         carryContextRatio: 0,
-        note: 'Riscrittura e normalizzazione della richiesta per il motore di ricerca.'
+        note: 'Espansione query e filtri.'
       },
       {
-        id: 'rag-retrieve',
+        id: 'vector-search',
         label: 'Vector Search',
         role: 'retrieval',
-        promptTokens: 0,
-        outputTokens: 0,
-        contextMultiplier: 0,
+        promptTokens: 128,
+        outputTokens: 64,
         iterations: 1,
-        externalIoSeconds: 0.35,
-        note: 'Recupero chunk da indice vettoriale (tempo I/O esterno alla GPU).'
+        externalIoSeconds: 0.25,
+        transitionLabel: 'I/O',
+        scalable: true,
+        maxParallel: 3,
+        contextMultiplier: 0.5,
+        carryContextRatio: 0.2,
+        note: 'Recupero chunk e reranking.'
       },
       {
-        id: 'rag-synth',
+        id: 'grounded-synthesis',
         label: 'Sintesi Grounded',
         role: 'synthesis',
-        promptTokens: 4096,
-        outputTokens: 380,
-        contextMultiplier: 0.85,
+        promptTokens: 2048,
+        outputTokens: 512,
         iterations: 1,
-        carryContextRatio: 0.2,
-        note: 'Prefill sui documenti recuperati e risposta con citazioni.'
+        transitionLabel: 'CTX',
+        scalable: false,
+        maxParallel: 1,
+        contextMultiplier: 1,
+        carryContextRatio: 0.65,
+        note: 'Generazione risposta finale citata.'
       }
     ]
   },
   {
-    id: 'pr-diff-review',
+    id: 'pr-review',
     name: 'PR Reviewer / Diff Agent',
-    kind: 'pipeline',
-    badge: '4 step',
-    description:
-      'Analisi del diff, controllo regole/architettura, revisione critica e riepilogo azionabile.',
+    badge: 'Review · 2-6',
+    kind: 'agent',
+    description: 'Analisi diff, revisione profonda, controlli policy e report finale.',
+    minAgents: 2,
+    maxAgents: 6,
+    defaultAgents: 4,
+    scalable: true,
+    deferOutputUntilLastStep: true,
+    outputLockedMessage: 'In attesa del completamento di Deep Review e Report finale...',
     steps: [
       {
-        id: 'pr-triage',
+        id: 'triage-diff',
         label: 'Triage Diff',
         role: 'router',
-        promptTokens: 1536,
-        outputTokens: 140,
-        contextMultiplier: 0.4,
+        promptTokens: 768,
+        outputTokens: 256,
         iterations: 1,
-        carryContextRatio: 0,
-        note: 'Individua file critici, dipendenze e possibili aree di rischio.'
+        scalable: false,
+        maxParallel: 1,
+        contextMultiplier: 0.6,
+        carryContextRatio: 0
       },
       {
-        id: 'pr-analyze',
+        id: 'deep-review',
         label: 'Deep Review',
-        role: 'generation',
-        promptTokens: 5120,
-        outputTokens: 420,
-        contextMultiplier: 0.85,
+        role: 'critic',
+        promptTokens: 3072,
+        outputTokens: 768,
         iterations: 1,
-        carryContextRatio: 0.45,
-        note: 'Lettura del diff esteso e individuazione bug o regressioni.'
+        transitionLabel: 'KV',
+        scalable: true,
+        maxParallel: 4,
+        contextMultiplier: 1,
+        carryContextRatio: 0.7
       },
       {
-        id: 'pr-critic',
+        id: 'policy-check',
         label: 'Policy Check',
         role: 'critic',
-        promptTokens: 2048,
-        outputTokens: 180,
-        contextMultiplier: 0.75,
+        promptTokens: 1536,
+        outputTokens: 256,
         iterations: 1,
-        carryContextRatio: 0.65,
-        externalIoSeconds: 0.2,
-        note: 'Verifica falsi positivi e allineamento con lint/sicurezza.'
+        transitionLabel: 'CHK',
+        scalable: true,
+        maxParallel: 2,
+        contextMultiplier: 0.75,
+        carryContextRatio: 0.5
       },
       {
-        id: 'pr-summary',
+        id: 'final-report',
         label: 'Report finale',
         role: 'synthesis',
         promptTokens: 1280,
-        outputTokens: 300,
-        contextMultiplier: 0.75,
+        outputTokens: 512,
         iterations: 1,
-        carryContextRatio: 0.7,
-        note: 'Produce commenti inline e riepilogo prioritarizzato.'
+        transitionLabel: 'SUM',
+        scalable: false,
+        maxParallel: 1,
+        contextMultiplier: 0.85,
+        carryContextRatio: 0.6
       }
     ]
   },
   {
-    id: 'research-fanout',
+    id: 'research-fan-out',
     name: 'Research Agent (Fan-out)',
-    kind: 'pipeline',
-    badge: '4 step',
-    description:
-      'Pianificazione multi-query, raccolta sorgenti esterne, estrazione appunti e report finale.',
+    badge: 'Fan-out · 4-12',
+    kind: 'agent',
+    description: 'Pianificazione, ricerca/fetch parallela, estrazione map e sintesi reduce.',
+    minAgents: 4,
+    maxAgents: 12,
+    defaultAgents: 4,
+    scalable: true,
+    deferOutputUntilLastStep: true,
+    outputLockedMessage: 'In attesa di Map/Extract e Reduce/Report...',
     steps: [
       {
-        id: 'res-plan',
+        id: 'planner',
         label: 'Planner',
         role: 'router',
         promptTokens: 512,
-        outputTokens: 160,
-        contextMultiplier: 0.3,
+        outputTokens: 256,
         iterations: 1,
-        carryContextRatio: 0,
-        note: 'Scompone il tema in sotto-domande mirate.'
+        scalable: false,
+        maxParallel: 1,
+        contextMultiplier: 0.5,
+        carryContextRatio: 0
       },
       {
-        id: 'res-fetch',
+        id: 'search-fetch',
         label: 'Search & Fetch',
         role: 'retrieval',
-        promptTokens: 0,
-        outputTokens: 0,
-        contextMultiplier: 0,
+        promptTokens: 256,
+        outputTokens: 128,
         iterations: 3,
-        externalIoSeconds: 0.45,
-        note: 'Tre giri di ricerca/scraping esterni sequenziali.'
-      },
-      {
-        id: 'res-extract',
-        label: 'Map / Extract',
-        role: 'generation',
-        promptTokens: 2560,
-        outputTokens: 180,
+        externalIoSeconds: 0.8,
+        transitionLabel: 'I/O',
+        scalable: true,
+        maxParallel: 4,
         contextMultiplier: 0.5,
-        iterations: 3,
-        carryContextRatio: 0.15,
-        note: 'Estrae fatti e numeri da ciascun blocco di fonti.'
+        carryContextRatio: 0.25
       },
       {
-        id: 'res-reduce',
+        id: 'map-extract',
+        label: 'Map / Extract',
+        role: 'worker',
+        promptTokens: 2560,
+        outputTokens: 640,
+        iterations: 3,
+        transitionLabel: 'FAN',
+        scalable: true,
+        maxParallel: 8,
+        contextMultiplier: 0.9,
+        carryContextRatio: 0.55
+      },
+      {
+        id: 'reduce-report',
         label: 'Reduce / Report',
         role: 'synthesis',
-        promptTokens: 4096,
-        outputTokens: 520,
-        contextMultiplier: 0.8,
+        promptTokens: 3072,
+        outputTokens: 768,
         iterations: 1,
-        carryContextRatio: 0.35,
-        note: 'Consolida le note in un documento unico strutturato.'
+        transitionLabel: 'RED',
+        scalable: false,
+        maxParallel: 1,
+        contextMultiplier: 1,
+        carryContextRatio: 0.75
       }
     ]
   },
   {
-    id: 'dev-critic-loop',
+    id: 'dev-loop',
     name: 'Multi-Step Dev Loop',
-    kind: 'pipeline',
-    badge: 'Loop ×2',
-    description:
-      'Ciclo iterativo Planner → Coder → Critic/Test → Fix per misurare l’accumulo di KV cache e tempo totale.',
+    badge: 'Loop · 3-12',
+    kind: 'agent',
+    description: 'Piano architetturale, implementazione iterativa, test/critica e wrap-up.',
+    minAgents: 3,
+    maxAgents: 12,
+    defaultAgents: 4,
+    scalable: true,
+    deferOutputUntilLastStep: true,
+    outputLockedMessage: 'In attesa del completamento del Dev Loop e Wrap-up...',
     steps: [
       {
-        id: 'dev-plan',
+        id: 'arch-plan',
         label: 'Arch Plan',
         role: 'router',
-        promptTokens: 768,
-        outputTokens: 220,
-        contextMultiplier: 0.4,
+        promptTokens: 1024,
+        outputTokens: 384,
         iterations: 1,
-        carryContextRatio: 0,
-        note: 'Definisce file coinvolti, interfacce e criteri di test.'
+        scalable: false,
+        maxParallel: 1,
+        contextMultiplier: 0.7,
+        carryContextRatio: 0
       },
       {
-        id: 'dev-code',
+        id: 'implement',
         label: 'Implement',
-        role: 'generation',
-        promptTokens: 3072,
-        outputTokens: 520,
-        contextMultiplier: 0.85,
+        role: 'worker',
+        promptTokens: 2560,
+        outputTokens: 1024,
         iterations: 2,
-        carryContextRatio: 0.6,
-        note: 'Generazione codice e patch su 2 passaggi.'
+        transitionLabel: 'CODE',
+        scalable: true,
+        maxParallel: 8,
+        contextMultiplier: 1,
+        carryContextRatio: 0.75
       },
       {
-        id: 'dev-critic',
+        id: 'critic-test',
         label: 'Critic & Test',
         role: 'critic',
-        promptTokens: 3584,
-        outputTokens: 220,
-        contextMultiplier: 0.85,
+        promptTokens: 2048,
+        outputTokens: 512,
         iterations: 2,
-        carryContextRatio: 0.8,
-        externalIoSeconds: 0.4,
-        note: 'Esecuzione test/lint esterni e revisione degli errori.'
+        transitionLabel: 'TEST',
+        scalable: true,
+        maxParallel: 4,
+        contextMultiplier: 0.9,
+        carryContextRatio: 0.8
       },
       {
-        id: 'dev-final',
+        id: 'wrap-up',
         label: 'Wrap-up',
         role: 'synthesis',
-        promptTokens: 1536,
-        outputTokens: 200,
-        contextMultiplier: 0.75,
+        promptTokens: 1024,
+        outputTokens: 384,
         iterations: 1,
-        carryContextRatio: 0.85,
-        note: 'Riepilogo delle modifiche finali e note di commit.'
+        transitionLabel: 'DONE',
+        scalable: false,
+        maxParallel: 1,
+        contextMultiplier: 0.8,
+        carryContextRatio: 0.65
       }
     ]
   }
@@ -274,5 +335,17 @@ export const DEFAULT_WORKFLOW_ID = WORKFLOW_PRESETS[0].id
 
 export function getWorkflowPresetById(id: string | undefined): WorkflowPreset {
   if (!id) return WORKFLOW_PRESETS[0]
-  return WORKFLOW_PRESETS.find(preset => preset.id === id) ?? WORKFLOW_PRESETS[0]
+  return WORKFLOW_PRESETS.find(wf => wf.id === id) ?? WORKFLOW_PRESETS[0]
+}
+
+export function clampWorkflowAgents(preset: WorkflowPreset, rawCount: unknown): number {
+  if (!preset.scalable || preset.maxAgents <= preset.minAgents) {
+    return preset.defaultAgents
+  }
+  const parsed = typeof rawCount === 'number' ? rawCount : Number(rawCount)
+  if (!Number.isFinite(parsed)) return preset.defaultAgents
+  const rounded = Math.round(parsed)
+  const hardMax = Math.min(AGENT_COUNT_MAX, preset.maxAgents)
+  const hardMin = Math.max(1, preset.minAgents)
+  return Math.min(hardMax, Math.max(hardMin, rounded))
 }

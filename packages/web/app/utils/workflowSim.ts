@@ -1,4 +1,9 @@
-import type { WorkflowPreset, WorkflowStepDef, WorkflowStepRole } from '~/data/workflowPresets'
+import {
+  clampWorkflowAgents,
+  type WorkflowPreset,
+  type WorkflowStepDef,
+  type WorkflowStepRole
+} from '~/data/workflowPresets'
 import type { CustomPresetRecord } from '~/utils/customPresets'
 import type { PsuTier } from '~/utils/psuPower'
 
@@ -42,6 +47,7 @@ export interface SimulatedWorkflowStep {
   label: string
   role: WorkflowStepRole
   iterations: number
+  agentShare: number
   effectiveContextTokens: number
   totalPromptTokens: number
   totalOutputTokens: number
@@ -68,6 +74,10 @@ export interface WorkflowSimulationResult {
   workflowId: string
   workflowName: string
   kind: WorkflowPreset['kind']
+  agentCount: number
+  effectiveAgentCount: number
+  deferOutputUntilLastStep: boolean
+  lastStepStartSec: number
   steps: SimulatedWorkflowStep[]
   totalModelSec: number
   totalSwapSec: number
@@ -162,6 +172,49 @@ function computeSwapSeconds(
   return Number(Math.min(Math.max(rawSec, 0.5), 45).toFixed(2))
 }
 
+function computeScalableStepShares(
+  steps: WorkflowStepDef[],
+  agentCount: number,
+  defaultAgents: number
+): number[] {
+  const extraAgents = Math.max(0, agentCount - Math.max(1, defaultAgents))
+  const shares = steps.map(step => {
+    const base =
+      typeof step.iterations === 'number' && Number.isFinite(step.iterations) && step.iterations > 0
+        ? Math.round(step.iterations)
+        : 1
+    return base
+  })
+
+  if (extraAgents <= 0) return shares
+
+  const scalableIndices = steps
+    .map((step, idx) => ({ step, idx }))
+    .filter(({ step }) => step.scalable !== false && step.role !== 'synthesis')
+
+  if (!scalableIndices.length) return shares
+
+  let remaining = extraAgents
+  while (remaining > 0) {
+    let allocatedInPass = 0
+    for (const { step, idx } of scalableIndices) {
+      if (remaining <= 0) break
+      const cap =
+        typeof step.maxParallel === 'number' && Number.isFinite(step.maxParallel) && step.maxParallel > 0
+          ? Math.max(shares[idx], Math.round(step.maxParallel))
+          : Number.POSITIVE_INFINITY
+      if (shares[idx] < cap) {
+        shares[idx] += 1
+        remaining -= 1
+        allocatedInPass += 1
+      }
+    }
+    if (allocatedInPass === 0) break
+  }
+
+  return shares
+}
+
 export function simulateWorkflowForLane(params: {
   preset: WorkflowPreset
   hardware: CustomPresetRecord
@@ -170,6 +223,7 @@ export function simulateWorkflowForLane(params: {
   baseContextTokens: number
   psuTier: PsuTier
   estimateInference: EstimateInferenceFn
+  agentCount?: number
 }): WorkflowSimulationResult {
   const {
     preset,
@@ -178,10 +232,18 @@ export function simulateWorkflowForLane(params: {
     modelCatalog,
     baseContextTokens,
     psuTier,
-    estimateInference
+    estimateInference,
+    agentCount: requestedAgentCount
   } = params
 
   const poolMemoryGb = getHardwarePoolGb(hardware)
+  const effectiveAgentCount = clampWorkflowAgents(preset, requestedAgentCount ?? preset.defaultAgents)
+  const stepShares = computeScalableStepShares(
+    preset.steps,
+    effectiveAgentCount,
+    preset.defaultAgents
+  )
+
   const simulatedSteps: SimulatedWorkflowStep[] = []
 
   let previousModelId: string | null = null
@@ -194,12 +256,17 @@ export function simulateWorkflowForLane(params: {
   let totalSwapSec = 0
   let totalExternalSec = 0
   let totalWh = 0
+  let lastStepStartSec = 0
 
-  for (const step of preset.steps) {
-    const iterations =
+  for (let idx = 0; idx < preset.steps.length; idx++) {
+    const step = preset.steps[idx]
+    const isLastStep = idx === preset.steps.length - 1
+    const baseIterations =
       typeof step.iterations === 'number' && Number.isFinite(step.iterations) && step.iterations > 0
         ? Math.round(step.iterations)
         : 1
+    const iterations = stepShares[idx] ?? baseIterations
+    const agentShare = iterations
 
     const stepModel =
       (step.modelOverrideId
@@ -217,8 +284,20 @@ export function simulateWorkflowForLane(params: {
     const outputTokens = finiteNonNegative(step.outputTokens, 0)
     const hasModelWork = promptTokens > 0 || outputTokens > 0
 
+    const extraAgentPressure = Math.max(0, effectiveAgentCount - preset.defaultAgents)
+    const kvContentionMult =
+      step.scalable !== false && extraAgentPressure > 0
+        ? 1 + Math.min(0.45, extraAgentPressure * 0.05)
+        : 1
+
     const effectiveContextTokens = hasModelWork
-      ? resolveStepContextTokens(step, baseContextTokens, carriedContextTokens, maxCtx)
+      ? Math.min(
+          maxCtx,
+          Math.round(
+            resolveStepContextTokens(step, baseContextTokens, carriedContextTokens, maxCtx) *
+              kvContentionMult
+          )
+        )
       : 0
 
     let est: InferenceEstimateLike | null = null
@@ -242,10 +321,16 @@ export function simulateWorkflowForLane(params: {
     const swapSec = Number((swapSecPerIter * iterations).toFixed(2))
     if (modelSwapped) swapCount += iterations
 
-    const tps = est ? Math.max(finiteNonNegative(est.tps, 0.1), 0.1) : 0
+    const rawTps = est ? Math.max(finiteNonNegative(est.tps, 0.1), 0.1) : 0
+    const bandwidthContentionFactor =
+      step.scalable !== false && iterations > baseIterations
+        ? 1 / (1 + Math.min(0.35, (iterations - baseIterations) * 0.045))
+        : 1
+    const tps = rawTps > 0 ? rawTps * bandwidthContentionFactor : 0
+
     const prefillSecPerIter = est ? finiteNonNegative(est.ttftSeconds, 0) : 0
     const decodeSecPerIter =
-      est && outputTokens > 0 ? outputTokens / tps : 0
+      est && outputTokens > 0 && tps > 0 ? outputTokens / tps : 0
 
     const carryRatio =
       typeof step.carryContextRatio === 'number' && Number.isFinite(step.carryContextRatio)
@@ -266,11 +351,17 @@ export function simulateWorkflowForLane(params: {
 
     const idleOrWallWatts = est
       ? finiteNonNegative(est.wallWatts, 100)
-      : Math.max(15, Math.round((finiteNonNegative(hardware.estimatedWatts, 100)) * 0.25))
+      : Math.max(15, Math.round(finiteNonNegative(hardware.estimatedWatts, 100) * 0.25))
     const wh = Number((idleOrWallWatts * (activeSecForPower / 3600)).toFixed(3))
 
-    const requiredMemoryGb = est ? finiteNonNegative(est.requiredMemoryGb, 0) : 0
-    const fitsInMemory = est ? Boolean(est.fitsInMemory) : true
+    const baseMemoryGb = est ? finiteNonNegative(est.requiredMemoryGb, 0) : 0
+    const kvOverheadGb =
+      hasModelWork && extraAgentPressure > 0 && step.scalable !== false
+        ? Number((baseMemoryGb * Math.min(0.28, extraAgentPressure * 0.03)).toFixed(2))
+        : 0
+    const requiredMemoryGb = Number((baseMemoryGb + kvOverheadGb).toFixed(2))
+    const fitsInMemory =
+      poolMemoryGb > 0 ? requiredMemoryGb <= poolMemoryGb : est ? Boolean(est.fitsInMemory) : true
 
     if (requiredMemoryGb > peakMemoryGb) peakMemoryGb = requiredMemoryGb
     if (hasModelWork && !fitsInMemory) anyOomRisk = true
@@ -286,6 +377,10 @@ export function simulateWorkflowForLane(params: {
       previousModelId = stepModel.id
     }
 
+    if (isLastStep) {
+      lastStepStartSec = Number((totalModelSec + totalSwapSec + totalExternalSec).toFixed(2))
+    }
+
     let transitionLabel: string | null = null
     if (modelSwapped) transitionLabel = `swap ${swapSec.toFixed(1)}s`
     else if (externalSec > 0 && !hasModelWork) transitionLabel = `I/O ${externalSec.toFixed(1)}s`
@@ -296,6 +391,7 @@ export function simulateWorkflowForLane(params: {
       label: step.label,
       role: step.role,
       iterations,
+      agentShare,
       effectiveContextTokens,
       totalPromptTokens,
       totalOutputTokens,
@@ -306,7 +402,7 @@ export function simulateWorkflowForLane(params: {
       fitsInMemory,
       requiredMemoryGb,
       poolMemoryGb,
-      tps: est ? Number(tps.toFixed(1)) : 0,
+      tps: tps > 0 ? Number(tps.toFixed(1)) : 0,
       prefillSec,
       decodeSec,
       swapSec,
@@ -341,6 +437,10 @@ export function simulateWorkflowForLane(params: {
     workflowId: preset.id,
     workflowName: preset.name,
     kind: preset.kind,
+    agentCount: effectiveAgentCount,
+    effectiveAgentCount,
+    deferOutputUntilLastStep: Boolean(preset.deferOutputUntilLastStep),
+    lastStepStartSec,
     steps: simulatedSteps,
     totalModelSec: roundedModelSec,
     totalSwapSec: roundedSwapSec,
