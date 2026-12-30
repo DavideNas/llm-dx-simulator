@@ -13,7 +13,10 @@
     "maxContextTokens": 32768,
     "bandwidthEfficiency": 0.75,
     "group": "Preset storici",
-    "hint": "Codice · ~20 GB"
+    "hint": "Codice · ~20 GB",
+    "tier": "mid",
+    "minContextRecommended": 32768,
+    "taskProfiles": { "chat": "green", "coding": "green", "agent": "yellow" }
   },
   {
     "id": "llama-70b-q4",
@@ -29,7 +32,10 @@
     "maxContextTokens": 131072,
     "bandwidthEfficiency": 0.72,
     "group": "Preset storici",
-    "hint": "Molto pesante · ~41 GB"
+    "hint": "Molto pesante · ~41 GB",
+    "tier": "heavy",
+    "minContextRecommended": 32768,
+    "taskProfiles": { "chat": "green", "coding": "green", "agent": "green" }
   },
   {
     "id": "deepseek-r1-32b-q4",
@@ -45,7 +51,10 @@
     "maxContextTokens": 65536,
     "bandwidthEfficiency": 0.74,
     "group": "Preset storici",
-    "hint": "Ragionamento · ~20 GB"
+    "hint": "Ragionamento · ~20 GB",
+    "tier": "mid",
+    "minContextRecommended": 32768,
+    "taskProfiles": { "chat": "green", "coding": "green", "agent": "yellow" }
   },
   {
     "id": "gemma-27b-q4",
@@ -61,7 +70,10 @@
     "maxContextTokens": 131072,
     "bandwidthEfficiency": 0.78,
     "group": "Preset storici",
-    "hint": "Bilanciato · ~17 GB"
+    "hint": "Bilanciato · ~17 GB",
+    "tier": "mid",
+    "minContextRecommended": 32768,
+    "taskProfiles": { "chat": "green", "coding": "yellow", "agent": "yellow" }
   },
   {
     "id": "phi-4-mini-q4",
@@ -77,7 +89,10 @@
     "maxContextTokens": 131072,
     "bandwidthEfficiency": 0.82,
     "group": "Compatti (≤ 12B)",
-    "hint": "Veloce · ~3 GB"
+    "hint": "Veloce · ~3 GB",
+    "tier": "micro",
+    "minContextRecommended": 16384,
+    "taskProfiles": { "chat": "green", "coding": "yellow", "agent": "red" }
   },
   {
     "id": "gemma-4-e4b-q4",
@@ -93,7 +108,10 @@
     "maxContextTokens": 65536,
     "bandwidthEfficiency": 0.81,
     "group": "Compatti (≤ 12B)",
-    "hint": "Leggero · ~3 GB"
+    "hint": "Leggero · ~3 GB",
+    "tier": "micro",
+    "minContextRecommended": 16384,
+    "taskProfiles": { "chat": "green", "coding": "yellow", "agent": "red" }
   },
   {
     "id": "qwen3-8b-q4",
@@ -109,7 +127,10 @@
     "maxContextTokens": 32768,
     "bandwidthEfficiency": 0.8,
     "group": "Compatti (≤ 12B)",
-    "hint": "Quotidiano · ~5 GB"
+    "hint": "Quotidiano · ~5 GB",
+    "tier": "mini",
+    "minContextRecommended": 16384,
+    "taskProfiles": { "chat": "green", "coding": "yellow", "agent": "yellow" }
   },
   {
     "id": "gemma-4-12b-q4",
@@ -125,7 +146,10 @@
     "maxContextTokens": 131072,
     "bandwidthEfficiency": 0.79,
     "group": "Compatti (≤ 12B)",
-    "hint": "Buon compromesso · ~8 GB"
+    "hint": "Buon compromesso · ~8 GB",
+    "tier": "mini",
+    "minContextRecommended": 32768,
+    "taskProfiles": { "chat": "green", "coding": "yellow", "agent": "yellow" }
   },
   {
     "id": "nemotron-3.5-bolt-e4b-q4",
@@ -141,7 +165,10 @@
     "maxContextTokens": 65536,
     "bandwidthEfficiency": 0.85,
     "group": "Compact / Edge",
-    "hint": "4B · 64k · ~8 GB"
+    "hint": "4B · 64k · ~8 GB",
+    "tier": "micro",
+    "minContextRecommended": 32768,
+    "taskProfiles": { "chat": "green", "coding": "yellow", "agent": "red" }
   },
   {
     "id": "gpt-oss-20b-q4",
@@ -157,7 +184,10 @@
     "maxContextTokens": 131072,
     "bandwidthEfficiency": 0.78,
     "group": "Media taglia (20B–32B)",
-    "hint": "Media taglia · ~12 GB"
+    "hint": "Media taglia · ~12 GB",
+    "tier": "mid",
+    "minContextRecommended": 32768,
+    "taskProfiles": { "chat": "green", "coding": "green", "agent": "yellow" }
   },
   {
     "id": "gpt-oss-20b-mxfp4",
@@ -173,7 +203,10 @@
     "maxContextTokens": 131072,
     "bandwidthEfficiency": 0.82,
     "group": "Open Weights",
-    "hint": "MXFP4 · 128k · 15 GB"
+    "hint": "MXFP4 · 128k · 15 GB",
+    "tier": "mid",
+    "minContextRecommended": 32768,
+    "taskProfiles": { "chat": "green", "coding": "green", "agent": "yellow" }
   },
   {
     "id": "gemma-4-26b-a4b-q4",
@@ -189,7 +222,10 @@
     "maxContextTokens": 131072,
     "bandwidthEfficiency": 0.8,
     "group": "MoE / Agentic",
-    "hint": "4B attivi · MoE agile"
+    "hint": "4B attivi · MoE agile",
+    "tier": "mid",
+    "minContextRecommended": 32768,
+    "taskProfiles": { "chat": "green", "coding": "yellow", "agent": "yellow" }
   },
   {
     "id": "gemma-4-31b-q4",
@@ -205,7 +241,10 @@
     "maxContextTokens": 131072,
     "bandwidthEfficiency": 0.76,
     "group": "Media taglia (20B–32B)",
-    "hint": "Alta qualità · ~19 GB"
+    "hint": "Alta qualità · ~19 GB",
+    "tier": "mid",
+    "minContextRecommended": 32768,
+    "taskProfiles": { "chat": "green", "coding": "green", "agent": "yellow" }
   },
   {
     "id": "qwen3-coder-30b-a3b-q4",
@@ -221,7 +260,10 @@
     "maxContextTokens": 117760,
     "bandwidthEfficiency": 0.84,
     "group": "MoE / Agentic",
-    "hint": "3B attivi · Coding · 115k"
+    "hint": "3B attivi · Coding · 115k",
+    "tier": "mid",
+    "minContextRecommended": 32768,
+    "taskProfiles": { "chat": "green", "coding": "green", "agent": "green" }
   },
   {
     "id": "qwen3.5-35b-a3b-q4",
@@ -237,7 +279,10 @@
     "maxContextTokens": 262144,
     "bandwidthEfficiency": 0.84,
     "group": "MoE / Agentic",
-    "hint": "3B attivi · 256k"
+    "hint": "3B attivi · 256k",
+    "tier": "mid",
+    "minContextRecommended": 32768,
+    "taskProfiles": { "chat": "green", "coding": "green", "agent": "green" }
   },
   {
     "id": "qwen3.6-35b-a3b-q4",
@@ -253,7 +298,10 @@
     "maxContextTokens": 36864,
     "bandwidthEfficiency": 0.85,
     "group": "MoE / Agentic",
-    "hint": "3B attivi · 36k"
+    "hint": "3B attivi · ~27 GB · 36k",
+    "tier": "mid",
+    "minContextRecommended": 32768,
+    "taskProfiles": { "chat": "green", "coding": "green", "agent": "green" }
   },
   {
     "id": "deepseek-r1-distill-llama-70b-q4",
@@ -269,7 +317,10 @@
     "maxContextTokens": 131072,
     "bandwidthEfficiency": 0.72,
     "group": "Grandi / Offload (70B+)",
-    "hint": "Ragionamento pesante · ~43 GB"
+    "hint": "Ragionamento pesante · ~43 GB",
+    "tier": "heavy",
+    "minContextRecommended": 32768,
+    "taskProfiles": { "chat": "green", "coding": "green", "agent": "green" }
   },
   {
     "id": "gpt-oss-120b-q4",
@@ -285,7 +336,10 @@
     "maxContextTokens": 131072,
     "bandwidthEfficiency": 0.73,
     "group": "Grandi / Offload (70B+)",
-    "hint": "Workstation / Offload · ~66 GB"
+    "hint": "Workstation / Offload · ~66 GB",
+    "tier": "heavy",
+    "minContextRecommended": 65536,
+    "taskProfiles": { "chat": "yellow", "coding": "green", "agent": "green" }
   },
   {
     "id": "phi-4-reasoning-14b-q4",
@@ -301,7 +355,10 @@
     "maxContextTokens": 32768,
     "bandwidthEfficiency": 0.79,
     "group": "Media taglia (20B–32B)",
-    "hint": "Reasoning · ~9 GB"
+    "hint": "Reasoning · ~9 GB",
+    "tier": "mid",
+    "minContextRecommended": 16384,
+    "taskProfiles": { "chat": "green", "coding": "yellow", "agent": "yellow" }
   },
   {
     "id": "mistral-small-24b-q4",
@@ -317,7 +374,10 @@
     "maxContextTokens": 128000,
     "bandwidthEfficiency": 0.78,
     "group": "Media taglia (20B–32B)",
-    "hint": "Agenti / Coding · ~14 GB"
+    "hint": "Agenti / Coding · ~14 GB",
+    "tier": "mid",
+    "minContextRecommended": 32768,
+    "taskProfiles": { "chat": "green", "coding": "green", "agent": "green" }
   },
   {
     "id": "mistral-codestral-22b-q4",
@@ -333,7 +393,10 @@
     "maxContextTokens": 262144,
     "bandwidthEfficiency": 0.79,
     "group": "Media taglia (20B–32B)",
-    "hint": "Code · 256k · ~13 GB"
+    "hint": "Code · 256k · ~13 GB",
+    "tier": "mid",
+    "minContextRecommended": 32768,
+    "taskProfiles": { "chat": "green", "coding": "green", "agent": "yellow" }
   },
   {
     "id": "granite-3.1-8b-instruct-q4",
@@ -349,7 +412,10 @@
     "maxContextTokens": 131072,
     "bandwidthEfficiency": 0.81,
     "group": "Compatti (≤ 12B)",
-    "hint": "RAG / Tool use · 128k"
+    "hint": "RAG / Tool use · 128k",
+    "tier": "mini",
+    "minContextRecommended": 16384,
+    "taskProfiles": { "chat": "green", "coding": "yellow", "agent": "yellow" }
   },
   {
     "id": "granite-3.1-moe-3b-a800m-q4",
@@ -365,6 +431,182 @@
     "maxContextTokens": 131072,
     "bandwidthEfficiency": 0.84,
     "group": "MoE / Agentic",
-    "hint": "0.8B attivi · Edge / Router"
+    "hint": "0.8B attivi · Edge / Router",
+    "tier": "micro",
+    "minContextRecommended": 8192,
+    "taskProfiles": { "chat": "green", "coding": "red", "agent": "red" }
+  },
+  {
+    "id": "inklink-2-mini-26b-q4",
+    "name": "InkLink 2 Mini (26B)",
+    "group": "Video Lineup (2026)",
+    "hint": "Mid · bilanciato",
+    "architecture": "dense",
+    "paramsB": 26,
+    "quantization": "Q4_K_M",
+    "weightGb": 16.0,
+    "overheadFactor": 1.15,
+    "maxContextTokens": 131072,
+    "minContextRecommended": 32768,
+    "tier": "mid",
+    "taskProfiles": {
+      "chat": "green",
+      "coding": "green",
+      "agent": "yellow"
+    }
+  },
+  {
+    "id": "qwen4-35b-q4",
+    "name": "Qwen4 35B",
+    "group": "Video Lineup (2026)",
+    "hint": "Mid · coding/tools",
+    "architecture": "dense",
+    "paramsB": 35,
+    "quantization": "Q4_K_M",
+    "weightGb": 21.5,
+    "overheadFactor": 1.15,
+    "maxContextTokens": 131072,
+    "minContextRecommended": 32768,
+    "tier": "mid",
+    "taskProfiles": {
+      "chat": "green",
+      "coding": "green",
+      "agent": "green"
+    }
+  },
+  {
+    "id": "muse-glimmer-1-5-30b-q4",
+    "name": "Muse Glimmer 1.5 (30B)",
+    "group": "Video Lineup (2026)",
+    "hint": "Top <40B",
+    "architecture": "dense",
+    "paramsB": 30,
+    "quantization": "Q4_K_M",
+    "weightGb": 18.5,
+    "overheadFactor": 1.15,
+    "maxContextTokens": 131072,
+    "minContextRecommended": 32768,
+    "tier": "mid",
+    "taskProfiles": {
+      "chat": "green",
+      "coding": "green",
+      "agent": "green"
+    }
+  },
+  {
+    "id": "mistral-5-nano-95b-q4",
+    "name": "Mistral 5 Nano (95B)",
+    "group": "Video Lineup (2026)",
+    "hint": "Heavy · verificare se MoE",
+    "architecture": "dense",
+    "paramsB": 95,
+    "quantization": "Q4_K_M",
+    "weightGb": 58.0,
+    "overheadFactor": 1.15,
+    "maxContextTokens": 131072,
+    "minContextRecommended": 65536,
+    "tier": "heavy",
+    "taskProfiles": {
+      "chat": "green",
+      "coding": "green",
+      "agent": "green"
+    }
+  },
+  {
+    "id": "nanobeige-4-3-3b-q4",
+    "name": "Nanobeige 4.3 (3B)",
+    "group": "Video Lineup (2026)",
+    "hint": "Micro · edge / CPU",
+    "architecture": "dense",
+    "paramsB": 3,
+    "quantization": "Q4_K_M",
+    "weightGb": 2.0,
+    "overheadFactor": 1.15,
+    "maxContextTokens": 65536,
+    "minContextRecommended": 16384,
+    "tier": "micro",
+    "taskProfiles": {
+      "chat": "green",
+      "coding": "red",
+      "agent": "red"
+    }
+  },
+  {
+    "id": "dory-2-0-4b-q4",
+    "name": "Dory 2.0 (4B)",
+    "group": "Video Lineup (2026)",
+    "hint": "Micro · leggero",
+    "architecture": "dense",
+    "paramsB": 4,
+    "quantization": "Q4_K_M",
+    "weightGb": 2.6,
+    "overheadFactor": 1.15,
+    "maxContextTokens": 65536,
+    "minContextRecommended": 16384,
+    "tier": "micro",
+    "taskProfiles": {
+      "chat": "green",
+      "coding": "yellow",
+      "agent": "red"
+    }
+  },
+  {
+    "id": "glm-5-4-754b-q4",
+    "name": "GLM-5.4 (754B)",
+    "group": "Video Lineup (2026)",
+    "hint": "Stress test · ultra-heavy",
+    "architecture": "moe",
+    "paramsB": 754,
+    "paramsActiveB": 40,
+    "quantization": "Q4_K_M",
+    "weightGb": 420.0,
+    "overheadFactor": 1.12,
+    "maxContextTokens": 131072,
+    "minContextRecommended": 65536,
+    "tier": "heavy",
+    "taskProfiles": {
+      "chat": "yellow",
+      "coding": "green",
+      "agent": "green"
+    }
+  },
+  {
+    "id": "mistral-5-nano-95b-q4",
+    "name": "Mistral 5 Nano (95B)",
+    "group": "Video Lineup (2026)",
+    "hint": "AA 35.6 · Heavy compatto",
+    "architecture": "dense",
+    "paramsB": 95,
+    "quantization": "Q4_K_M",
+    "weightGb": 58.0,
+    "overheadFactor": 1.15,
+    "maxContextTokens": 131072,
+    "minContextRecommended": 65536,
+    "tier": "heavy",
+    "taskProfiles": {
+      "chat": "green",
+      "coding": "green",
+      "agent": "green"
+    }
+  },
+  {
+    "id": "mistral-5-flash-422b-q4",
+    "name": "Mistral 5 Flash (422B)",
+    "group": "Video Lineup (2026)",
+    "hint": "AA 40.4 · Ultra-heavy",
+    "architecture": "moe",
+    "paramsB": 422,
+    "paramsActiveB": 32,
+    "quantization": "Q4_K_M",
+    "weightGb": 235.0,
+    "overheadFactor": 1.12,
+    "maxContextTokens": 131072,
+    "minContextRecommended": 65536,
+    "tier": "heavy",
+    "taskProfiles": {
+      "chat": "yellow",
+      "coding": "green",
+      "agent": "green"
+    }
   }
 ]

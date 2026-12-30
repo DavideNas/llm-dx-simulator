@@ -131,6 +131,17 @@ function pickClosestOption(options: number[], target: number, fallback: number):
   })[0]
 }
 
+function resolveSafeRamSpeed(
+  options: number[],
+  currentValue: number,
+  fallbackValue: number
+): number {
+  if (!options.length) {
+    return sanitizeNumber(fallbackValue, 5600, 800)
+  }
+  return pickClosestOption(options, currentValue, fallbackValue)
+}
+
 function readCpuWatts(cpu: CpuDocWithWatts | undefined | null): number | null {
   const raw = cpu?.tdpWatts ?? cpu?.watts ?? cpu?.tdp
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
@@ -157,6 +168,15 @@ function isAppleOrUnifiedGpu(gpu: GpuDoc): boolean {
     gpu.memoryType === 'UNIFIED' ||
     Boolean(gpu.unified)
   )
+}
+
+function formatGpuOptionLabel(gpu: GpuDoc): string {
+  if (isAppleOrUnifiedGpu(gpu)) {
+    return /\(unified\)|\(unificata\)/i.test(gpu.name)
+      ? gpu.name
+      : `${gpu.name} (Unificata)`
+  }
+  return `${gpu.name} (${gpu.vramGb}GB)`
 }
 
 const availableDefaultSetups = computed<ResolvedDefaultSetup[]>(() =>
@@ -232,21 +252,47 @@ const selectedRamProfile = computed<RamDoc | undefined>(() =>
 
 const compatibleRamOptions = computed(() => {
   const base = getCompatibleRamOptions(selectedCpuDoc.value, selectedRamProfile.value)
-  if (!allowEdgeRamSelection.value || !edgeRamCapacityOptions.value.length) {
+  if (!allowEdgeRamSelection.value) {
     return base
   }
-  const mergedCapacities = Array.from(
-    new Set([...edgeRamCapacityOptions.value, ...base.capacitiesGb])
-  ).sort((a, b) => a - b)
+
+  const edgeCaps = edgeRamCapacityOptions.value.length
+    ? Array.from(new Set(edgeRamCapacityOptions.value)).sort((a, b) => a - b)
+    : base.capacitiesGb.filter(cap => cap <= 16)
+
+  const capacitiesGb = edgeCaps.length ? edgeCaps : base.capacitiesGb
+  const defaultCapacityGb = capacitiesGb.includes(ramCapacityGb.value)
+    ? ramCapacityGb.value
+    : capacitiesGb.includes(base.defaultCapacityGb)
+      ? base.defaultCapacityGb
+      : capacitiesGb[capacitiesGb.length - 1]
 
   return {
     ...base,
-    capacitiesGb: mergedCapacities,
-    defaultCapacityGb: edgeRamCapacityOptions.value.includes(base.defaultCapacityGb)
-      ? base.defaultCapacityGb
-      : edgeRamCapacityOptions.value[0]
+    capacitiesGb,
+    defaultCapacityGb
   }
 })
+
+const isCpuSingleOption = computed<boolean>(() =>
+  filteredCpus.value.length <= 1 && Boolean(selectedCpuId.value)
+)
+
+const isGpuSingleOption = computed<boolean>(() =>
+  compatibleGpus.value.length <= 1 && Boolean(selectedGpuId.value)
+)
+
+const isRamSpeedSingleOption = computed<boolean>(() =>
+  compatibleRamOptions.value.mtPerSecOptions.length <= 1
+)
+
+const isRamSizeSingleOption = computed<boolean>(() =>
+  compatibleRamOptions.value.capacitiesGb.length <= 1
+)
+
+const isRamFullyFixed = computed<boolean>(() =>
+  isRamLocked.value || (isRamSpeedSingleOption.value && isRamSizeSingleOption.value)
+)
 
 const primaryGpuDoc = computed<GpuDoc | undefined>(() =>
   GPU_DOCS.find(g => g.id === selectedGpuId.value)
@@ -257,6 +303,12 @@ const secondaryGpuDoc = computed<GpuDoc | undefined>(() =>
     ? GPU_DOCS.find(g => g.id === selectedSecondaryGpuId.value)
     : undefined
 )
+
+const isUnifiedGpuSelected = computed<boolean>(() => {
+  const gpu = primaryGpuDoc.value
+  if (gpu) return isAppleOrUnifiedGpu(gpu)
+  return isUnifiedContext(parsedRig.value)
+})
 
 const displayWatts = computed(() =>
   Math.round(sanitizeNumber(estimatedWatts.value, derivedTelemetry.value?.estimatedWatts ?? 250, 1))
@@ -323,10 +375,13 @@ function applyCascadeConstraints(options?: { keepUserValues?: boolean }) {
     selectedRamProfileId.value = validProfile.id
 
     const opts = compatibleRamOptions.value
+    const safeDefaultMt = opts.defaultMtPerSec ?? validProfile.defaultMtPerSec ?? 5600
     if (isRamLocked.value) {
+      ramMtPerSec.value = resolveSafeRamSpeed(opts.mtPerSecOptions, ramMtPerSec.value, safeDefaultMt)
       ddr5MtPerSec.value = ramMtPerSec.value
       ramKitLabel.value = `${ramCapacityGb.value}GB ${validProfile.memoryType}-${ramMtPerSec.value}`
     } else if (allowEdgeRamSelection.value) {
+      ramMtPerSec.value = resolveSafeRamSpeed(opts.mtPerSecOptions, ramMtPerSec.value, safeDefaultMt)
       ramCapacityGb.value = pickClosestOption(
         opts.capacitiesGb,
         ramCapacityGb.value,
@@ -336,11 +391,7 @@ function applyCascadeConstraints(options?: { keepUserValues?: boolean }) {
       ddr5MtPerSec.value = ramMtPerSec.value
       ramKitLabel.value = `${ramCapacityGb.value}GB ${validProfile.memoryType}-${ramMtPerSec.value}`
     } else if (keep) {
-      ramMtPerSec.value = pickClosestOption(
-        opts.mtPerSecOptions,
-        ramMtPerSec.value,
-        opts.defaultMtPerSec
-      )
+      ramMtPerSec.value = resolveSafeRamSpeed(opts.mtPerSecOptions, ramMtPerSec.value, safeDefaultMt)
       ramCapacityGb.value = Math.max(
         MIN_RAM_CAPACITY_GB,
         pickClosestOption(opts.capacitiesGb, ramCapacityGb.value, opts.defaultCapacityGb)
@@ -348,7 +399,7 @@ function applyCascadeConstraints(options?: { keepUserValues?: boolean }) {
       ddr5MtPerSec.value = ramMtPerSec.value
       ramKitLabel.value = `${ramCapacityGb.value}GB ${validProfile.memoryType}-${ramMtPerSec.value}`
     } else {
-      ramMtPerSec.value = opts.defaultMtPerSec
+      ramMtPerSec.value = resolveSafeRamSpeed(opts.mtPerSecOptions, safeDefaultMt, safeDefaultMt)
       ramCapacityGb.value = Math.max(MIN_RAM_CAPACITY_GB, opts.defaultCapacityGb)
       ddr5MtPerSec.value = ramMtPerSec.value
       ramKitLabel.value = `${ramCapacityGb.value}GB ${validProfile.memoryType}-${ramMtPerSec.value}`
@@ -459,8 +510,12 @@ function syncFromResult(
     const profile = selectedRamProfile.value
     if (res.matchedRam) {
       if (res.matchedRam.defaultMtPerSec && !manualOverrides.value.ddr5MtPerSec) {
-        ramMtPerSec.value = res.matchedRam.defaultMtPerSec
-        ddr5MtPerSec.value = res.matchedRam.defaultMtPerSec
+        ramMtPerSec.value = resolveSafeRamSpeed(
+          compatibleRamOptions.value.mtPerSecOptions,
+          res.matchedRam.defaultMtPerSec,
+          res.matchedRam.defaultMtPerSec
+        )
+        ddr5MtPerSec.value = ramMtPerSec.value
       }
     } else if (res.ramGb) {
       const validCaps = compatibleRamOptions.value.capacitiesGb
@@ -577,10 +632,10 @@ function onRamSelectionChange() {
   const opts = compatibleRamOptions.value
   if (profile) {
     if (!isRamLocked.value) {
-      ramMtPerSec.value = pickClosestOption(
+      ramMtPerSec.value = resolveSafeRamSpeed(
         opts.mtPerSecOptions,
         ramMtPerSec.value,
-        opts.defaultMtPerSec
+        opts.defaultMtPerSec ?? profile.defaultMtPerSec ?? 5600
       )
     }
     ramCapacityGb.value = Math.max(
@@ -748,7 +803,11 @@ function onSlotChange() {
   const profile = selectedRamProfile.value
   const opts = compatibleRamOptions.value
 
-  const resolvedMt = pickClosestOption(opts.mtPerSecOptions, prevMt, opts.defaultMtPerSec)
+  const resolvedMt = resolveSafeRamSpeed(
+    opts.mtPerSecOptions,
+    prevMt,
+    opts.defaultMtPerSec ?? profile?.defaultMtPerSec ?? 5600
+  )
   const resolvedCap = Math.max(
     minRamCapacity.value,
     pickClosestOption(opts.capacitiesGb, prevCap, opts.defaultCapacityGb)
@@ -1246,7 +1305,7 @@ watch(
             <span class="text-xs font-semibold text-slate-400">CPU</span>
             <button
               type="button"
-              :disabled="isPartsLocked"
+              :disabled="isPartsLocked || isCpuSingleOption"
               class="text-slate-500 hover:text-rose-400 disabled:cursor-not-allowed disabled:opacity-30"
               @click="selectedCpuId = ''; onSlotChange()"
             >
@@ -1254,11 +1313,12 @@ watch(
             </button>
             <select
               v-model="selectedCpuId"
-              :disabled="isPartsLocked"
+              :disabled="isPartsLocked || isCpuSingleOption"
+              :title="isCpuSingleOption ? 'CPU unica per questa configurazione' : undefined"
               class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300 disabled:cursor-not-allowed disabled:opacity-60"
               @change="onSlotChange"
             >
-              <option value="">{{ activeDefaultCpuLabel }}</option>
+              <option v-if="!selectedCpuId" value="">{{ activeDefaultCpuLabel }}</option>
               <option v-for="c in filteredCpus" :key="c.id" :value="c.id">{{ c.name }}</option>
             </select>
             <div class="flex items-center gap-1.5">
@@ -1286,7 +1346,7 @@ watch(
             <span class="text-xs font-semibold text-slate-400">GPU</span>
             <button
               type="button"
-              :disabled="isPartsLocked"
+              :disabled="isPartsLocked || isGpuSingleOption"
               class="text-slate-500 hover:text-rose-400 disabled:cursor-not-allowed disabled:opacity-30"
               @click="selectedGpuId = ''; onSlotChange()"
             >
@@ -1294,17 +1354,18 @@ watch(
             </button>
             <select
               v-model="selectedGpuId"
-              :disabled="isPartsLocked"
+              :disabled="isPartsLocked || isGpuSingleOption"
+              :title="isGpuSingleOption ? 'GPU unica per questa configurazione' : undefined"
               class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300 disabled:cursor-not-allowed disabled:opacity-60"
               @change="onSlotChange"
             >
-              <option value="">{{ activeDefaultGpuLabel }}</option>
+              <option v-if="!selectedGpuId" value="">{{ activeDefaultGpuLabel }}</option>
               <option v-for="g in compatibleGpus" :key="g.id" :value="g.id">
-                {{ g.name }} ({{ g.vramGb }}GB)
+                {{ formatGpuOptionLabel(g) }}
               </option>
             </select>
             <span class="rounded bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-300">
-              {{ vramGb }}GB · {{ vramBandwidthGBs }} GB/s
+              {{ isUnifiedGpuSelected ? 'Unificata' : `${vramGb}GB` }} · {{ vramBandwidthGBs }} GB/s
             </span>
           </div>
 
@@ -1343,7 +1404,7 @@ watch(
                 @change="onSlotChange"
               >
                 <option v-for="g in compatibleGpus" :key="g.id" :value="g.id">
-                  {{ g.name }} ({{ g.vramGb }}GB)
+                  {{ formatGpuOptionLabel(g) }}
                 </option>
               </select>
               <span class="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
@@ -1356,7 +1417,7 @@ watch(
             <span class="text-xs font-semibold text-slate-400">RAM</span>
             <button
               type="button"
-              :disabled="isRamLocked"
+              :disabled="isRamFullyFixed"
               class="text-slate-500 hover:text-rose-400 disabled:cursor-not-allowed disabled:opacity-30"
               @click="ramCapacityGb = minRamCapacity; onRamSelectionChange()"
             >
@@ -1365,7 +1426,8 @@ watch(
             <div class="grid gap-2 sm:grid-cols-2">
               <select
                 v-model.number="ramMtPerSec"
-                :disabled="isRamLocked"
+                :disabled="isRamLocked || isRamSpeedSingleOption"
+                :title="isRamSpeedSingleOption ? 'Velocità RAM fissa per questa architettura' : undefined"
                 class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300 disabled:cursor-not-allowed disabled:opacity-60"
                 @change="onRamSelectionChange"
               >
@@ -1379,7 +1441,8 @@ watch(
               </select>
               <select
                 v-model.number="ramCapacityGb"
-                :disabled="isRamLocked"
+                :disabled="isRamLocked || isRamSizeSingleOption"
+                :title="isRamSizeSingleOption ? 'Taglio RAM fisso per questo profilo' : undefined"
                 class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300 disabled:cursor-not-allowed disabled:opacity-60"
                 @change="onRamSelectionChange"
               >

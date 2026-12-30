@@ -34,7 +34,7 @@
     "ramBandwidthGBs": 34,
     "estimatedWatts": 12,
     "lockParts": true,
-    "note": "Profilo indicativo CPU/RAM per edge/router; se non mappato in cpus.json resta vincolato al JSON."
+    "note": "Proxy CPU/RAM per edge/router (usa Ryzen AI 9 HX 370 + LPDDR5 nel DB); resta vincolato al JSON."
   },
   {
     "id": "strix-halo-128gb-default",

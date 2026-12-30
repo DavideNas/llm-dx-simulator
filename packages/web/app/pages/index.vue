@@ -11,6 +11,13 @@ import { useTokenStreamer } from '~/composables/useTokenStreamer'
 import RigSetupModal from '~/components/RigSetupModal.vue'
 import WorkflowLaneView from '~/components/WorkflowLaneView.vue'
 import { simulateWorkflowForLane } from '~/utils/workflowSim'
+import {
+  evaluateModelTaskFit,
+  sortModelsByTaskFit,
+  type FitBadge,
+  type ModelTaskFitInput,
+  type TaskType
+} from '~/utils/modelTaskFit'
 
 import hardwarePresetsJson from '~/data/hardwarePresets.json'
 import type { HardwareProfile } from '~/types/simulator'
@@ -31,6 +38,8 @@ import {
   type PriceAggregator
 } from '~/utils/priceLinks'
 
+type ModelPresetWithFit = (typeof modelPresets)[number] & ModelTaskFitInput
+
 const route = useRoute()
 const router = useRouter()
 
@@ -41,6 +50,7 @@ const customPresets = ref<CustomPresetRecord[]>([])
 const isHydrated = ref(false)
 const isStreaming = ref(false)
 const runCounter = ref(0)
+const wheelSelectEnabled = ref(true)
 
 const fallbackHardware: CustomPresetRecord = {
   id: 'fallback-rig',
@@ -74,6 +84,42 @@ function safeExternalUrl(rawUrl: string | undefined): string {
   }
 }
 
+const wheelAccum = new WeakMap<HTMLElement, number>()
+
+function handleWheelCycle<T>(
+  event: WheelEvent,
+  values: readonly T[],
+  currentValue: T,
+  applyValue: (next: T) => void,
+  options?: { threshold?: number; disabled?: boolean }
+) {
+  if (!wheelSelectEnabled.value || options?.disabled || values.length <= 1) return
+  if (Math.abs(event.deltaY) < Math.abs(event.deltaX)) return
+
+  event.preventDefault()
+
+  const target = event.currentTarget as HTMLElement | null
+  const threshold = options?.threshold ?? 60
+  const prev = target ? (wheelAccum.get(target) ?? 0) : 0
+  const nextAccum = prev + event.deltaY
+
+  if (Math.abs(nextAccum) < threshold) {
+    if (target) wheelAccum.set(target, nextAccum)
+    return
+  }
+
+  if (target) wheelAccum.set(target, 0)
+
+  const dir = nextAccum > 0 ? 1 : -1
+  const currentIdx = values.indexOf(currentValue)
+  const safeIdx = currentIdx >= 0 ? currentIdx : 0
+  const nextIdx = Math.min(values.length - 1, Math.max(0, safeIdx + dir))
+
+  if (nextIdx !== safeIdx) {
+    applyValue(values[nextIdx])
+  }
+}
+
 const allHardwarePresets = computed<CustomPresetRecord[]>(() => {
   const combined: CustomPresetRecord[] = [...customPresets.value, ...basePresets]
   return combined.length ? combined : [fallbackHardware]
@@ -94,7 +140,35 @@ const regimeLabel: Record<string, string> = {
   'cpu-only': 'CPU-Only'
 }
 
+const TASK_LABELS: Record<TaskType, string> = {
+  chat: 'Chatbot',
+  coding: 'Coding / Tools',
+  agent: 'Agente multi-step'
+}
+
+const FIT_BADGE_STYLES: Record<FitBadge, { label: string; classes: string; dot: string }> = {
+  green: {
+    label: 'Green',
+    classes: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
+    dot: '●'
+  },
+  yellow: {
+    label: 'Yellow',
+    classes: 'border-amber-500/40 bg-amber-500/15 text-amber-300',
+    dot: '▲'
+  },
+  red: {
+    label: 'Red',
+    classes: 'border-rose-500/40 bg-rose-500/15 text-rose-300',
+    dot: '■'
+  }
+}
+
 const BASE_CONTEXT_OPTIONS = [4096, 16384, 32768, 65536, 128000, 262144]
+const REPLAY_SPEED_OPTIONS = [10, 12, 15] as const
+const EFFORT_OPTIONS = ['low', 'medium', 'high', 'extra', 'max'] as const
+const PRICE_AGGREGATOR_OPTIONS: readonly PriceAggregator[] = ['idealo', 'geizhals', 'trovaprezzi']
+const WORKFLOW_IDS = WORKFLOW_PRESETS.map(wf => wf.id)
 
 function formatContextLabel(tokens: number): string {
   const k = Math.round(tokens / 1024)
@@ -282,6 +356,24 @@ const combinedDifficulty = computed(() =>
   getCombinedDifficulty(activeWorkflowDifficulty.value.level, reasoningEffort.value)
 )
 
+const derivedTaskType = computed<TaskType>(() => {
+  const wf = activeWorkflow.value
+  const id = (wf.id ?? '').toLowerCase()
+  const name = (wf.name ?? '').toLowerCase()
+  const tier = activeWorkflowDifficulty.value.level
+
+  if (wf.kind === 'chat' || tier <= 1) return 'chat'
+  if (
+    id.includes('code') ||
+    id.includes('dev') ||
+    name.includes('code') ||
+    name.includes('codice')
+  ) {
+    return 'coding'
+  }
+  return 'agent'
+})
+
 const effectiveWorkflow = computed<WorkflowPreset>(() => {
   const cfg = EFFORT_CONFIG[reasoningEffort.value]
   const promptMult = DX_LOAD_FACTOR * cfg.promptScale
@@ -324,8 +416,10 @@ const modelId = ref<string>(
     : modelPresets[0].id
 )
 
-const activeModel = computed(
-  () => modelPresets.find(m => m.id === modelId.value) ?? modelPresets[0]
+const catalogModels = modelPresets as ModelPresetWithFit[]
+
+const activeModel = computed<ModelPresetWithFit>(
+  () => catalogModels.find(m => m.id === modelId.value) ?? catalogModels[0]
 )
 
 const modelMetaBadge = computed(() => {
@@ -377,6 +471,69 @@ const hwB = computed<CustomPresetRecord>(
   () => allHardwarePresets.value.find(h => h.id === hwBId.value) ?? selectableHardwarePresets.value[0] ?? fallbackHardware
 )
 
+const referenceHardwareForFit = computed<CustomPresetRecord>(() => {
+  const a = hwA.value
+  const b = hwB.value
+  const poolA = poolGbFor(a)
+  const poolB = poolGbFor(b)
+  if (poolA === 0) return b
+  if (poolB === 0) return a
+  return poolA <= poolB ? a : b
+})
+
+const sortedModelsWithFit = computed(() =>
+  sortModelsByTaskFit(catalogModels, {
+    hardware: referenceHardwareForFit.value,
+    task: derivedTaskType.value,
+    targetContextTokens: contextTokens.value
+  })
+)
+
+const groupedModelsWithFit = computed(() => {
+  const byGroup = new Map<string, Array<{ model: ModelPresetWithFit; fit: ReturnType<typeof evaluateModelTaskFit> }>>()
+
+  for (const group of modelGroups) {
+    byGroup.set(group, [])
+  }
+
+  for (const entry of sortedModelsWithFit.value) {
+    const groupName = entry.model.group ?? 'Preset storici'
+    if (!byGroup.has(groupName)) byGroup.set(groupName, [])
+    byGroup.get(groupName)!.push(entry)
+  }
+
+  return Array.from(byGroup.entries())
+    .map(([group, items]) => ({
+      group,
+      items,
+      bestRank: items.reduce((max, item) => {
+        const rank = item.fit.badge === 'green' ? 2 : item.fit.badge === 'yellow' ? 1 : 0
+        return Math.max(max, rank)
+      }, 0)
+    }))
+    .sort((a, b) => b.bestRank - a.bestRank)
+})
+
+const orderedModelIds = computed(() =>
+  groupedModelsWithFit.value.flatMap(groupEntry => groupEntry.items.map(entry => entry.model.id))
+)
+
+const fitA = computed(() =>
+  evaluateModelTaskFit(activeModel.value, {
+    hardware: hwA.value,
+    task: derivedTaskType.value,
+    targetContextTokens: contextTokens.value
+  })
+)
+
+const fitB = computed(() =>
+  evaluateModelTaskFit(activeModel.value, {
+    hardware: hwB.value,
+    task: derivedTaskType.value,
+    targetContextTokens: contextTokens.value
+  })
+)
+
 function buildLaneOptions(activeHw: CustomPresetRecord): CustomPresetRecord[] {
   const list = selectableHardwarePresets.value
   if (!activeHw || list.some(item => item.id === activeHw.id)) {
@@ -387,6 +544,8 @@ function buildLaneOptions(activeHw: CustomPresetRecord): CustomPresetRecord[] {
 
 const optionsForLaneA = computed(() => buildLaneOptions(hwA.value))
 const optionsForLaneB = computed(() => buildLaneOptions(hwB.value))
+const optionIdsForLaneA = computed(() => optionsForLaneA.value.map(item => item.id))
+const optionIdsForLaneB = computed(() => optionsForLaneB.value.map(item => item.id))
 
 const { estimateInference } = useInferenceMath()
 
@@ -667,12 +826,13 @@ watch(
           <div class="flex flex-wrap items-center gap-2">
             <label
               class="flex items-center gap-2 text-xs text-slate-300"
-              :title="activeWorkflow.description"
+              :title="`${activeWorkflow.description}${wheelSelectEnabled ? ' · Usa la rotella del mouse per scorrere' : ''}`"
             >
               <span>Pipeline</span>
               <select
                 v-model="workflowId"
                 class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
+                @wheel="handleWheelCycle($event, WORKFLOW_IDS, workflowId, v => (workflowId = v))"
               >
                 <option
                   v-for="wf in WORKFLOW_PRESETS"
@@ -694,6 +854,12 @@ watch(
               </span>
               <span
                 class="rounded-md border border-slate-700 bg-slate-800/90 px-2 py-1 text-[11px] font-medium text-slate-200"
+                :title="`Task derivato dalla pipeline: ${TASK_LABELS[derivedTaskType]}`"
+              >
+                Task · {{ TASK_LABELS[derivedTaskType] }}
+              </span>
+              <span
+                class="rounded-md border border-slate-700 bg-slate-800/90 px-2 py-1 text-[11px] font-medium text-slate-200"
                 :title="`Effort: ${EFFORT_CONFIG[reasoningEffort].label}`"
               >
                 Effort · {{ EFFORT_CONFIG[reasoningEffort].label }}
@@ -710,12 +876,13 @@ watch(
 
           <label
             class="flex items-center gap-2 text-xs text-slate-300"
-            title="Velocità di emulazione visiva rispetto al tempo macchina"
+            :title="`Velocità di emulazione visiva rispetto al tempo macchina${wheelSelectEnabled ? ' · Usa la rotella del mouse per scorrere' : ''}`"
           >
             <span>Replay</span>
             <select
               v-model.number="replaySpeed"
               class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
+              @wheel="handleWheelCycle($event, REPLAY_SPEED_OPTIONS, replaySpeed, v => (replaySpeed = v))"
             >
               <option :value="10">10×</option>
               <option :value="12">12×</option>
@@ -725,12 +892,13 @@ watch(
 
           <label
             class="flex items-center gap-2 text-xs text-slate-300"
-            title="Modula token di prefill/decode e TTFT per simulare il livello di ragionamento"
+            :title="`Modula token di prefill/decode e TTFT per simulare il livello di ragionamento${wheelSelectEnabled ? ' · Usa la rotella del mouse per scorrere' : ''}`"
           >
             <span>Effort</span>
             <select
               v-model="reasoningEffort"
               class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
+              @wheel="handleWheelCycle($event, EFFORT_OPTIONS, reasoningEffort, v => (reasoningEffort = v))"
             >
               <option value="low">Low</option>
               <option value="medium">Medium</option>
@@ -740,23 +908,27 @@ watch(
             </select>
           </label>
 
-          <label class="flex items-center gap-2 text-xs text-slate-300">
+          <label
+            class="flex items-center gap-2 text-xs text-slate-300"
+            :title="wheelSelectEnabled ? 'Usa la rotella del mouse per scorrere i modelli nell’ordine del badge' : undefined"
+          >
             <span>Modello</span>
             <select
               v-model="modelId"
               class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
+              @wheel="handleWheelCycle($event, orderedModelIds, modelId, v => (modelId = v))"
             >
               <optgroup
-                v-for="group in modelGroups"
-                :key="group"
-                :label="group"
+                v-for="groupEntry in groupedModelsWithFit"
+                :key="groupEntry.group"
+                :label="groupEntry.group"
               >
                 <option
-                  v-for="m in modelPresets.filter(item => (item.group ?? 'Preset storici') === group)"
-                  :key="m.id"
-                  :value="m.id"
+                  v-for="entry in groupEntry.items"
+                  :key="entry.model.id"
+                  :value="entry.model.id"
                 >
-                  {{ m.name }}{{ m.hint ? ` — ${m.hint}` : '' }}
+                  {{ FIT_BADGE_STYLES[entry.fit.badge].dot }} {{ entry.model.name }}{{ entry.model.hint ? ` — ${entry.model.hint}` : '' }}
                 </option>
               </optgroup>
             </select>
@@ -770,12 +942,13 @@ watch(
 
           <label
             class="flex items-center gap-2 text-xs text-slate-300"
-            :title="`Contesto massimo del modello: ${formatContextLabel(maxContextForModel)}`"
+            :title="`Contesto massimo del modello: ${formatContextLabel(maxContextForModel)}${wheelSelectEnabled ? ' · Usa la rotella del mouse per scorrere' : ''}`"
           >
             <span>Contesto</span>
             <select
               v-model.number="contextTokens"
               class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
+              @wheel="handleWheelCycle($event, contextOptions, contextTokens, v => (contextTokens = v))"
             >
               <option
                 v-for="opt in contextOptions"
@@ -796,6 +969,7 @@ watch(
               v-model="psuTier"
               :disabled="!anyLaneUsesAtxPsu"
               class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white disabled:cursor-not-allowed disabled:opacity-50"
+              @wheel="handleWheelCycle($event, PSU_TIER_ORDER, psuTier, v => (psuTier = v), { disabled: !anyLaneUsesAtxPsu })"
             >
               <option
                 v-for="tier in PSU_TIER_ORDER"
@@ -812,12 +986,27 @@ watch(
             <select
               v-model="priceAggregator"
               class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
+              @wheel="handleWheelCycle($event, PRICE_AGGREGATOR_OPTIONS, priceAggregator, v => (priceAggregator = v))"
             >
               <option value="idealo">idealo</option>
               <option value="geizhals">Geizhals</option>
               <option value="trovaprezzi">Trovaprezzi</option>
             </select>
           </label>
+
+          <button
+            type="button"
+            class="rounded-md border px-2.5 py-1.5 text-xs font-medium transition"
+            :class="
+              wheelSelectEnabled
+                ? 'border-sky-500/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
+                : 'border-slate-700 bg-slate-800 text-slate-400 hover:text-slate-200'
+            "
+            title="Abilita/disabilita cambio opzioni con la rotella del mouse sui menu a tendina"
+            @click="wheelSelectEnabled = !wheelSelectEnabled"
+          >
+            Wheel {{ wheelSelectEnabled ? 'ON' : 'OFF' }}
+          </button>
 
           <button
             type="button"
@@ -847,6 +1036,7 @@ watch(
             <select
               v-model="hwAId"
               class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-sm text-white"
+              @wheel="handleWheelCycle($event, optionIdsForLaneA, hwAId, v => (hwAId = v))"
             >
               <option v-for="hw in optionsForLaneA" :key="hw.id" :value="hw.id">
                 {{ hw.isCustom ? `★ ${hw.name}` : hw.name }}
@@ -884,6 +1074,13 @@ watch(
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
+            <span
+              class="rounded-full border px-2.5 py-0.5 text-[11px] font-medium"
+              :class="FIT_BADGE_STYLES[fitA.badge].classes"
+              :title="fitA.reasons.join(' · ')"
+            >
+              {{ TASK_LABELS[derivedTaskType] }}: {{ FIT_BADGE_STYLES[fitA.badge].label }}
+            </span>
             <span v-if="estA" class="text-[11px] text-slate-400">
               {{ estA.requiredMemoryGb }} / {{ poolGbFor(hwA) }} GB
             </span>
@@ -894,6 +1091,10 @@ watch(
               {{ regimeLabel?.[estA?.regime ?? 'full-vram'] ?? estA?.regime ?? 'Full VRAM' }} · {{ estA?.fitsInMemory ? 'OK' : 'OOM Risk' }}
             </span>
           </div>
+        </div>
+
+        <div class="border-b border-slate-800/70 bg-slate-950/35 px-4 py-1.5 text-[11px] text-slate-400">
+          Fit {{ TASK_LABELS[derivedTaskType] }} (stima ~{{ fitA.estimatedFootprintGb }} GB): {{ fitA.reason }}
         </div>
 
         <div class="grid grid-cols-4 gap-2 border-b border-slate-800 bg-slate-950/50 px-4 py-3 text-center">
@@ -980,6 +1181,7 @@ watch(
             <select
               v-model="hwBId"
               class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-sm text-white"
+              @wheel="handleWheelCycle($event, optionIdsForLaneB, hwBId, v => (hwBId = v))"
             >
               <option v-for="hw in optionsForLaneB" :key="hw.id" :value="hw.id">
                 {{ hw.isCustom ? `★ ${hw.name}` : hw.name }}
@@ -1017,6 +1219,13 @@ watch(
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
+            <span
+              class="rounded-full border px-2.5 py-0.5 text-[11px] font-medium"
+              :class="FIT_BADGE_STYLES[fitB.badge].classes"
+              :title="fitB.reasons.join(' · ')"
+            >
+              {{ TASK_LABELS[derivedTaskType] }}: {{ FIT_BADGE_STYLES[fitB.badge].label }}
+            </span>
             <span v-if="estB" class="text-[11px] text-slate-400">
               {{ estB.requiredMemoryGb }} / {{ poolGbFor(hwB) }} GB
             </span>
@@ -1027,6 +1236,10 @@ watch(
               {{ regimeLabel?.[estB?.regime ?? 'full-vram'] ?? estB?.regime ?? 'Full VRAM' }} · {{ estB?.fitsInMemory ? 'OK' : 'OOM Risk' }}
             </span>
           </div>
+        </div>
+
+        <div class="border-b border-slate-800/70 bg-slate-950/35 px-4 py-1.5 text-[11px] text-slate-400">
+          Fit {{ TASK_LABELS[derivedTaskType] }} (stima ~{{ fitB.estimatedFootprintGb }} GB): {{ fitB.reason }}
         </div>
 
         <div class="grid grid-cols-4 gap-2 border-b border-slate-800 bg-slate-950/50 px-4 py-3 text-center">
