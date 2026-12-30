@@ -24,13 +24,25 @@
     "tdpWattsPerStick": 5
   },
   {
+    "id": "ram-lpddr4x-edge",
+    "name": "LPDDR4X (Edge)",
+    "memoryType": "LPDDR5",
+    "categories": ["mini"],
+    "unified": true,
+    "mtPerSecOptions": [4267],
+    "capacitiesGb": [4, 8, 16],
+    "defaultMtPerSec": 4267,
+    "defaultCapacityGb": 16,
+    "tdpWattsPerStick": 0
+  },
+  {
     "id": "ram-lpddr5-unified",
     "name": "LPDDR5 (Unified)",
     "memoryType": "LPDDR5",
     "categories": ["mac", "macbook", "laptop", "mini"],
     "unified": true,
     "mtPerSecOptions": [6400],
-    "capacitiesGb": [16, 24, 32, 64, 96],
+    "capacitiesGb": [8, 16, 24, 32, 64, 96],
     "defaultMtPerSec": 6400,
     "defaultCapacityGb": 32,
     "tdpWattsPerStick": 0

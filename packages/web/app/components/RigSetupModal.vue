@@ -17,7 +17,10 @@ import {
   type RigCategory
 } from '~/utils/hardwareDb'
 import {
+  applyPresetVariant,
   getDefaultSetupsByCategory,
+  type PresetEditableField,
+  type PresetVariantDefinition,
   type ResolvedDefaultSetup
 } from '~/utils/defaultSetups'
 import { buildHardwareProfileFromRig, parseAndResolveRig, type ParsedRigResult } from '~/utils/rigResolver'
@@ -62,7 +65,10 @@ const showAdvanced = ref(false)
 
 const activeCategory = ref<RigCategory>('pc')
 const selectedDefaultSetupId = ref('')
+const selectedVariantId = ref('')
 const isPartsLocked = ref(false)
+const editableFields = ref<PresetEditableField[]>([])
+const presetVariants = ref<PresetVariantDefinition[]>([])
 const allowEdgeRamSelection = ref(false)
 const edgeRamCapacityOptions = ref<number[]>([])
 
@@ -142,6 +148,24 @@ function resolveSafeRamSpeed(
   return pickClosestOption(options, currentValue, fallbackValue)
 }
 
+function onSelectWheel(
+  event: WheelEvent,
+  options: Array<string | number>,
+  currentValue: string | number,
+  onCommit: (nextValue: string | number) => void,
+  disabled = false
+) {
+  if (disabled || options.length <= 1) return
+
+  const currentIndex = options.findIndex(opt => String(opt) === String(currentValue))
+  const direction = event.deltaY > 0 ? 1 : -1
+  const baseIndex = currentIndex === -1 ? 0 : currentIndex
+  const nextIndex = Math.min(options.length - 1, Math.max(0, baseIndex + direction))
+
+  if (nextIndex === baseIndex) return
+  onCommit(options[nextIndex])
+}
+
 function readCpuWatts(cpu: CpuDocWithWatts | undefined | null): number | null {
   const raw = cpu?.tdpWatts ?? cpu?.watts ?? cpu?.tdp
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
@@ -183,13 +207,37 @@ const availableDefaultSetups = computed<ResolvedDefaultSetup[]>(() =>
   getDefaultSetupsByCategory(activeCategory.value)
 )
 
+const defaultSetupWheelOptions = computed<string[]>(() => {
+  const ids = availableDefaultSetups.value.map(i => i.definition.id)
+  return activeCategory.value === 'mini' ? ids : ['', ...ids]
+})
+
 const activeDefaultSetup = computed<ResolvedDefaultSetup | undefined>(() =>
   availableDefaultSetups.value.find(item => item.definition.id === selectedDefaultSetupId.value)
 )
 
-const isRamLocked = computed<boolean>(
-  () => isPartsLocked.value && !allowEdgeRamSelection.value
+const canEditVariant = computed<boolean>(
+  () => presetVariants.value.length > 1 && editableFields.value.includes('variantId')
 )
+
+const activePresetVariant = computed<PresetVariantDefinition | undefined>(() =>
+  presetVariants.value.find(v => v.id === selectedVariantId.value)
+)
+
+const isVariantRamLocked = computed<boolean>(
+  () => isPartsLocked.value && canEditVariant.value && Boolean(activePresetVariant.value)
+)
+
+const canEditWatts = computed<boolean>(
+  () => !isPartsLocked.value || editableFields.value.includes('estimatedWatts')
+)
+
+const isRamLocked = computed<boolean>(() => {
+  if (!isPartsLocked.value) return false
+  if (isVariantRamLocked.value) return true
+  if (allowEdgeRamSelection.value || editableFields.value.includes('ramGb')) return false
+  return true
+})
 
 const minRamCapacity = computed<number>(() =>
   allowEdgeRamSelection.value ? 1 : MIN_RAM_CAPACITY_GB
@@ -252,7 +300,32 @@ const selectedRamProfile = computed<RamDoc | undefined>(() =>
 
 const compatibleRamOptions = computed(() => {
   const base = getCompatibleRamOptions(selectedCpuDoc.value, selectedRamProfile.value)
-  if (!allowEdgeRamSelection.value) {
+
+  if (isVariantRamLocked.value && activePresetVariant.value) {
+    const skuRam = activePresetVariant.value.ramGb
+    const skuMt = activePresetVariant.value.mtPerSec ?? base.defaultMtPerSec
+    return {
+      ...base,
+      mtPerSecOptions: [skuMt],
+      defaultMtPerSec: skuMt,
+      capacitiesGb: [skuRam],
+      defaultCapacityGb: skuRam
+    }
+  }
+
+  if (isPartsLocked.value) {
+    const cap = ramCapacityGb.value > 0 ? ramCapacityGb.value : base.defaultCapacityGb
+    const mt = ramMtPerSec.value > 0 ? ramMtPerSec.value : base.defaultMtPerSec
+    return {
+      ...base,
+      mtPerSecOptions: base.mtPerSecOptions.length ? base.mtPerSecOptions : [mt],
+      defaultMtPerSec: mt,
+      capacitiesGb: base.capacitiesGb.includes(cap) ? base.capacitiesGb : [cap],
+      defaultCapacityGb: cap
+    }
+  }
+
+  if (!allowEdgeRamSelection.value && !edgeRamCapacityOptions.value.length) {
     return base
   }
 
@@ -293,6 +366,9 @@ const isRamSizeSingleOption = computed<boolean>(() =>
 const isRamFullyFixed = computed<boolean>(() =>
   isRamLocked.value || (isRamSpeedSingleOption.value && isRamSizeSingleOption.value)
 )
+
+const lockedSelectClass =
+  'disabled:cursor-not-allowed disabled:border-sky-900/50 disabled:bg-sky-950/35 disabled:text-sky-300/60 disabled:opacity-90'
 
 const primaryGpuDoc = computed<GpuDoc | undefined>(() =>
   GPU_DOCS.find(g => g.id === selectedGpuId.value)
@@ -416,19 +492,38 @@ function applyCascadeConstraints(options?: { keepUserValues?: boolean }) {
   }
 }
 
-function applyDefaultSetup(setupId: string) {
-  selectedDefaultSetupId.value = setupId
-  const item = availableDefaultSetups.value.find(entry => entry.definition.id === setupId)
-  if (!item) {
+function applyDefaultSetup(setupId: string, variantId?: string) {
+  const effectiveSetupId =
+    setupId ||
+    (activeCategory.value === 'mini'
+      ? (availableDefaultSetups.value[0]?.definition.id ?? '')
+      : '')
+
+  selectedDefaultSetupId.value = effectiveSetupId
+  const baseItem = availableDefaultSetups.value.find(
+    entry => entry.definition.id === effectiveSetupId
+  )
+  if (!baseItem) {
+    selectedVariantId.value = ''
     isPartsLocked.value = false
+    editableFields.value = []
+    presetVariants.value = []
     allowEdgeRamSelection.value = false
     edgeRamCapacityOptions.value = []
     return
   }
 
+  const chosenVariantId = variantId ?? baseItem.variants[0]?.id ?? ''
+  selectedVariantId.value = chosenVariantId
+  const item = chosenVariantId
+    ? applyPresetVariant(baseItem, { variantId: chosenVariantId })
+    : baseItem
+
   const def = item.definition
   activeCategory.value = def.category
   isPartsLocked.value = item.locked
+  editableFields.value = item.editableFields
+  presetVariants.value = item.variants
   allowEdgeRamSelection.value = item.allowRamVariantSelection
   edgeRamCapacityOptions.value = item.ramCapacityOptions
   conflictPreset.value = null
@@ -458,7 +553,7 @@ function applyDefaultSetup(setupId: string) {
     mode: true,
     vramGb: item.locked || !def.gpuId,
     vramBandwidthGBs: item.locked || !def.gpuId,
-    ramGb: item.locked && !item.allowRamVariantSelection,
+    ramGb: isRamLocked.value,
     ramBandwidthGBs: item.locked,
     ddr5MtPerSec: item.locked,
     estimatedWatts: true
@@ -583,9 +678,20 @@ function selectCategory(cat: RigCategory) {
   if (activeCategory.value === cat) return
   activeCategory.value = cat
   selectedDefaultSetupId.value = ''
+  selectedVariantId.value = ''
   isPartsLocked.value = false
+  editableFields.value = []
+  presetVariants.value = []
   allowEdgeRamSelection.value = false
   edgeRamCapacityOptions.value = []
+
+  if (cat === 'mini') {
+    const firstMini = getDefaultSetupsByCategory('mini')[0]
+    if (firstMini) {
+      applyDefaultSetup(firstMini.definition.id)
+      return
+    }
+  }
 
   if ((cat === 'laptop' || cat === 'pc') && mode.value === 'unified') {
     mode.value = cat === 'laptop' ? 'hybrid-offload' : 'dedicated'
@@ -656,7 +762,10 @@ function hydrateFromPreset(preset: CustomPresetRecord) {
 
   editingId.value = preset.isCustom ? preset.id : null
   selectedDefaultSetupId.value = ''
+  selectedVariantId.value = ''
   isPartsLocked.value = false
+  editableFields.value = []
+  presetVariants.value = []
   allowEdgeRamSelection.value = false
   edgeRamCapacityOptions.value = []
   name.value = preset.name || fallbackTelemetry.name
@@ -704,6 +813,9 @@ function hydrateFromPreset(preset: CustomPresetRecord) {
   if (matchedDefault) {
     selectedDefaultSetupId.value = matchedDefault.definition.id
     isPartsLocked.value = matchedDefault.locked
+    editableFields.value = matchedDefault.editableFields
+    presetVariants.value = matchedDefault.variants
+    selectedVariantId.value = matchedDefault.variants[0]?.id ?? ''
     allowEdgeRamSelection.value = matchedDefault.allowRamVariantSelection
     edgeRamCapacityOptions.value = matchedDefault.ramCapacityOptions
   }
@@ -732,7 +844,7 @@ function hydrateFromPreset(preset: CustomPresetRecord) {
     mode: Boolean(matchedDefault),
     vramGb: Boolean(matchedDefault?.locked),
     vramBandwidthGBs: Boolean(matchedDefault?.locked),
-    ramGb: Boolean(matchedDefault?.locked && !matchedDefault.allowRamVariantSelection),
+    ramGb: Boolean(matchedDefault?.locked && isRamLocked.value),
     ramBandwidthGBs: Boolean(matchedDefault?.locked),
     ddr5MtPerSec: Boolean(matchedDefault?.locked),
     estimatedWatts: Boolean(matchedDefault?.locked)
@@ -780,7 +892,10 @@ function hydrateFromPreset(preset: CustomPresetRecord) {
 
 function runParse(forceResetOverrides = false) {
   selectedDefaultSetupId.value = ''
+  selectedVariantId.value = ''
   isPartsLocked.value = false
+  editableFields.value = []
+  presetVariants.value = []
   allowEdgeRamSelection.value = false
   edgeRamCapacityOptions.value = []
   syncFromResult(parseAndResolveRig(rigInput.value), forceResetOverrides)
@@ -1059,6 +1174,7 @@ watch(
     rigInput,
     activeCategory,
     selectedDefaultSetupId,
+    selectedVariantId,
     selectedCpuId,
     selectedGpuId,
     dualGpuEnabled,
@@ -1102,7 +1218,10 @@ watch(
 
     editingId.value = null
     selectedDefaultSetupId.value = ''
+    selectedVariantId.value = ''
     isPartsLocked.value = false
+    editableFields.value = []
+    presetVariants.value = []
     allowEdgeRamSelection.value = false
     edgeRamCapacityOptions.value = []
     const draft = loadPresetDraft()
@@ -1157,7 +1276,7 @@ watch(
               {{ editingId ? 'Modifica Rig Custom' : 'Rig Builder' }} — Lane {{ lane.toUpperCase() }}
             </h3>
             <p class="text-xs text-slate-400">
-              Filtri a cascata su CPU, GPU e RAM (min 16 GB; varianti 4/8/16 GB su board Edge); Dual GPU solo su PC discreti.
+              Filtri a cascata su CPU, GPU e RAM (min 16 GB; varianti SKU su Mini PC/Edge); Dual GPU solo su PC discreti.
             </p>
           </div>
           <div class="flex items-center gap-2">
@@ -1212,9 +1331,10 @@ watch(
               <select
                 v-model="selectedDefaultSetupId"
                 class="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm text-sky-300 focus:border-sky-500 focus:outline-none"
+                @wheel.prevent="onSelectWheel($event, defaultSetupWheelOptions, selectedDefaultSetupId, (val) => { selectedDefaultSetupId = String(val); applyDefaultSetup(selectedDefaultSetupId) })"
                 @change="applyDefaultSetup(selectedDefaultSetupId)"
               >
-                <option value="">Personalizzato (seleziona componenti)</option>
+                <option v-if="activeCategory !== 'mini'" value="">Personalizzato (seleziona componenti)</option>
                 <option
                   v-for="item in availableDefaultSetups"
                   :key="item.definition.id"
@@ -1237,6 +1357,21 @@ watch(
               Vincolato a JSON
             </span>
           </div>
+
+          <div v-if="canEditVariant" class="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-300">
+            <span class="text-slate-400">Variante SKU:</span>
+            <select
+              v-model="selectedVariantId"
+              class="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-sky-300 focus:border-sky-500 focus:outline-none"
+              @wheel.prevent="onSelectWheel($event, presetVariants.map(v => v.id), selectedVariantId, (val) => { selectedVariantId = String(val); applyDefaultSetup(selectedDefaultSetupId, selectedVariantId) }, !canEditVariant)"
+              @change="applyDefaultSetup(selectedDefaultSetupId, selectedVariantId)"
+            >
+              <option v-for="v in presetVariants" :key="v.id" :value="v.id">
+                {{ v.label }}
+              </option>
+            </select>
+          </div>
+
           <p v-if="activeDefaultSetup?.definition.note" class="mt-1.5 text-[11px] text-slate-400">
             {{ activeDefaultSetup.definition.note }}
           </p>
@@ -1314,8 +1449,10 @@ watch(
             <select
               v-model="selectedCpuId"
               :disabled="isPartsLocked || isCpuSingleOption"
-              :title="isCpuSingleOption ? 'CPU unica per questa configurazione' : undefined"
-              class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300 disabled:cursor-not-allowed disabled:opacity-60"
+              :title="isPartsLocked ? 'Configurazione bloccata dal preset' : isCpuSingleOption ? 'CPU unica per questa configurazione' : undefined"
+              class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300"
+              :class="lockedSelectClass"
+              @wheel.prevent="onSelectWheel($event, filteredCpus.map(c => c.id), selectedCpuId, (val) => { selectedCpuId = String(val); onSlotChange() }, isPartsLocked || isCpuSingleOption)"
               @change="onSlotChange"
             >
               <option v-if="!selectedCpuId" value="">{{ activeDefaultCpuLabel }}</option>
@@ -1355,8 +1492,10 @@ watch(
             <select
               v-model="selectedGpuId"
               :disabled="isPartsLocked || isGpuSingleOption"
-              :title="isGpuSingleOption ? 'GPU unica per questa configurazione' : undefined"
-              class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300 disabled:cursor-not-allowed disabled:opacity-60"
+              :title="isPartsLocked ? 'Configurazione bloccata dal preset' : isGpuSingleOption ? 'GPU unica per questa configurazione' : undefined"
+              class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300"
+              :class="lockedSelectClass"
+              @wheel.prevent="onSelectWheel($event, compatibleGpus.map(g => g.id), selectedGpuId, (val) => { selectedGpuId = String(val); onSlotChange() }, isPartsLocked || isGpuSingleOption)"
               @change="onSlotChange"
             >
               <option v-if="!selectedGpuId" value="">{{ activeDefaultGpuLabel }}</option>
@@ -1401,6 +1540,7 @@ watch(
               <select
                 v-model="selectedSecondaryGpuId"
                 class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300"
+                @wheel.prevent="onSelectWheel($event, compatibleGpus.map(g => g.id), selectedSecondaryGpuId, (val) => { selectedSecondaryGpuId = String(val); onSlotChange() }, isPartsLocked)"
                 @change="onSlotChange"
               >
                 <option v-for="g in compatibleGpus" :key="g.id" :value="g.id">
@@ -1427,8 +1567,10 @@ watch(
               <select
                 v-model.number="ramMtPerSec"
                 :disabled="isRamLocked || isRamSpeedSingleOption"
-                :title="isRamSpeedSingleOption ? 'Velocità RAM fissa per questa architettura' : undefined"
-                class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300 disabled:cursor-not-allowed disabled:opacity-60"
+                :title="isVariantRamLocked ? 'Velocità RAM fissata dalla Variante SKU' : isRamLocked ? 'Configurazione bloccata dal preset' : isRamSpeedSingleOption ? 'Velocità RAM fissa per questa architettura' : undefined"
+                class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300"
+                :class="lockedSelectClass"
+                @wheel.prevent="onSelectWheel($event, compatibleRamOptions.mtPerSecOptions, ramMtPerSec, (val) => { ramMtPerSec = Number(val); onRamSelectionChange() }, isRamLocked || isRamSpeedSingleOption)"
                 @change="onRamSelectionChange"
               >
                 <option
@@ -1442,8 +1584,10 @@ watch(
               <select
                 v-model.number="ramCapacityGb"
                 :disabled="isRamLocked || isRamSizeSingleOption"
-                :title="isRamSizeSingleOption ? 'Taglio RAM fisso per questo profilo' : undefined"
-                class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300 disabled:cursor-not-allowed disabled:opacity-60"
+                :title="isVariantRamLocked ? 'Capacità RAM fissata dalla Variante SKU' : isRamLocked ? 'Configurazione bloccata dal preset' : isRamSizeSingleOption ? 'Taglio RAM fisso per questo profilo' : undefined"
+                class="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-sky-300"
+                :class="lockedSelectClass"
+                @wheel.prevent="onSelectWheel($event, compatibleRamOptions.capacitiesGb, ramCapacityGb, (val) => { ramCapacityGb = Number(val); onRamSelectionChange() }, isRamLocked || isRamSizeSingleOption)"
                 @change="onRamSelectionChange"
               >
                 <option
@@ -1475,7 +1619,10 @@ watch(
               Modalità
               <select
                 v-model="mode"
+                :disabled="isPartsLocked"
                 class="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                :class="lockedSelectClass"
+                @wheel.prevent="onSelectWheel($event, ['dedicated', 'hybrid-offload', 'unified', 'cpu-only'], mode, (val) => { mode = String(val) as HardwareProfile['mode']; manualOverrides.mode = true; onSlotChange() }, isPartsLocked)"
                 @change="manualOverrides.mode = true; onSlotChange()"
               >
                 <option value="dedicated">dedicated</option>
@@ -1488,7 +1635,10 @@ watch(
               Canali RAM
               <select
                 v-model.number="ramChannels"
+                :disabled="isPartsLocked"
                 class="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                :class="lockedSelectClass"
+                @wheel.prevent="onSelectWheel($event, [1, 2, 4, 8], ramChannels, (val) => { ramChannels = Number(val); recalculateRamBandwidth() }, isPartsLocked)"
                 @change="recalculateRamBandwidth"
               >
                 <option :value="1">1x</option>
@@ -1503,7 +1653,8 @@ watch(
                 v-model.number="estimatedWatts"
                 type="number"
                 min="1"
-                class="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                :disabled="!canEditWatts"
+                class="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white disabled:cursor-not-allowed disabled:opacity-60"
                 @input="manualOverrides.estimatedWatts = true"
                 @blur="onNumericBlur('estimatedWatts')"
               >
@@ -1514,7 +1665,8 @@ watch(
                 v-model.number="vramGb"
                 type="number"
                 min="0"
-                class="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                :disabled="isPartsLocked"
+                class="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white disabled:cursor-not-allowed disabled:opacity-60"
                 @input="manualOverrides.vramGb = true"
                 @blur="onNumericBlur('vramGb')"
               >
@@ -1525,7 +1677,8 @@ watch(
                 v-model.number="vramBandwidthGBs"
                 type="number"
                 min="1"
-                class="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                :disabled="isPartsLocked"
+                class="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white disabled:cursor-not-allowed disabled:opacity-60"
                 @input="manualOverrides.vramBandwidthGBs = true"
                 @blur="onNumericBlur('vramBandwidthGBs')"
               >
@@ -1538,14 +1691,16 @@ watch(
                   type="number"
                   min="1"
                   step="0.1"
-                  class="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                  :disabled="isPartsLocked"
+                  class="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white disabled:cursor-not-allowed disabled:opacity-60"
                   @input="manualOverrides.ramBandwidthGBs = true"
                   @blur="onNumericBlur('ramBandwidthGBs')"
                 >
               </label>
               <button
                 type="button"
-                class="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] text-slate-200 hover:border-sky-500 hover:text-white"
+                :disabled="isPartsLocked"
+                class="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] text-slate-200 hover:border-sky-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
                 @click="recalculateRamBandwidth(true)"
               >
                 Formula

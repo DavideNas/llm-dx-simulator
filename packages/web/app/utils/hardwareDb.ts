@@ -183,15 +183,18 @@ export function getCompatibleRamProfiles(
 
 export function getCompatibleRamOptions(
   cpu: CpuDoc | undefined,
-  profile: RamDoc | undefined
+  profile: RamDoc | undefined,
+  options?: { minCapacityGb?: number }
 ): CompatibleRamOptions {
+  const minCap = Math.max(1, options?.minCapacityGb ?? MIN_RAM_CAPACITY_GB)
+
   if (!cpu || !profile) {
     return {
       profile: profile ?? null,
       mtPerSecOptions: profile?.mtPerSecOptions ?? [],
-      capacitiesGb: (profile?.capacitiesGb ?? []).filter(cap => cap >= MIN_RAM_CAPACITY_GB),
+      capacitiesGb: (profile?.capacitiesGb ?? []).filter(cap => cap >= minCap),
       defaultMtPerSec: profile?.defaultMtPerSec ?? 3200,
-      defaultCapacityGb: Math.max(MIN_RAM_CAPACITY_GB, profile?.defaultCapacityGb ?? 32)
+      defaultCapacityGb: Math.max(minCap, profile?.defaultCapacityGb ?? 32)
     }
   }
 
@@ -202,7 +205,7 @@ export function getCompatibleRamOptions(
 
   const cpuCapSet = cpu.supportedCapacitiesGb?.length ? new Set(cpu.supportedCapacitiesGb) : null
   const capacitiesGb = profile.capacitiesGb.filter(cap => {
-    if (cap < MIN_RAM_CAPACITY_GB) return false
+    if (cap < minCap) return false
     if (cpuCapSet) return cpuCapSet.has(cap)
     if (typeof cpu.maxMemoryGb === 'number') return cap <= cpu.maxMemoryGb
     return true
@@ -211,7 +214,7 @@ export function getCompatibleRamOptions(
   const finalMtOptions = mtPerSecOptions.length ? mtPerSecOptions : profile.mtPerSecOptions
   const finalCaps = capacitiesGb.length
     ? capacitiesGb
-    : [Math.max(MIN_RAM_CAPACITY_GB, profile.defaultCapacityGb)]
+    : [Math.max(minCap, profile.defaultCapacityGb)]
 
   const defaultMtPerSec = finalMtOptions.includes(profile.defaultMtPerSec)
     ? profile.defaultMtPerSec

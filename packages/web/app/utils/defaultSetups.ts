@@ -5,9 +5,31 @@ import ramJson from '../data/hardware-db/ram.json'
 import type { HardwareProfile, MemoryMode } from '~/types/simulator'
 import type { RigCategory } from '~/utils/hardwareDb'
 
+export type PresetEditableField = 'variantId' | 'ramGb' | 'estimatedWatts'
+
+export interface PresetVariantDefinition {
+  id: string
+  label: string
+  cpuId?: string | null
+  gpuId?: string | null
+  ramGb: number
+  vramGb?: number
+  mtPerSec?: number
+  bandwidthGBs?: number
+  estimatedWatts?: number
+}
+
 export interface PresetHardwareEntry extends HardwareProfile {
   category?: RigCategory
+  formFactor?: 'appliance' | 'modular'
   lockParts?: boolean
+  lockTopology?: boolean
+  editableFields?: PresetEditableField[]
+  cpuId?: string | null
+  gpuId?: string | null
+  ramId?: string | null
+  mtPerSec?: number
+  variants?: PresetVariantDefinition[]
   note?: string
 }
 
@@ -20,9 +42,9 @@ export interface CategoryDefaultPreset {
   ramGb: number
   mtPerSec: number
   locked: boolean
-  /** Consente di cambiare la capacità RAM (es. 4 / 8 / 16 GB) pur mantenendo CPU/GPU vincolate */
+  editableFields: PresetEditableField[]
+  variants: PresetVariantDefinition[]
   allowRamVariantSelection: boolean
-  /** Capacità RAM ammesse per il preset (se vuoto, usa i vincoli standard del database) */
   ramCapacityOptions: number[]
 }
 
@@ -41,6 +63,9 @@ export interface DefaultSetupDefinition {
   ramBandwidthGBs: number
   estimatedWatts: number
   lockParts?: boolean
+  lockTopology?: boolean
+  editableFields?: PresetEditableField[]
+  variants?: PresetVariantDefinition[]
   allowRamVariantSelection?: boolean
   ramCapacityOptions?: number[]
   note?: string
@@ -53,6 +78,8 @@ export interface ResolvedDefaultSetup {
   gpuName: string
   ramName: string
   locked: boolean
+  editableFields: PresetEditableField[]
+  variants: PresetVariantDefinition[]
   allowRamVariantSelection: boolean
   ramCapacityOptions: number[]
 }
@@ -84,10 +111,28 @@ type RamRecord = {
 
 const ALL_CATEGORIES: RigCategory[] = ['pc', 'mac', 'macbook', 'laptop', 'mini']
 
-const ALL_PRESETS = hardwarePresetsJson as PresetHardwareEntry[]
+const RAW_PRESETS = hardwarePresetsJson as PresetHardwareEntry[]
 const CPUS = cpusJson as CpuRecord[]
 const GPUS = gpusJson as GpuRecord[]
 const RAMS = ramJson as RamRecord[]
+
+function isExcludedPreset(entry: PresetHardwareEntry): boolean {
+  const hay = `${entry.id ?? ''} ${entry.name ?? ''}`.toLowerCase()
+  return hay.includes('proart')
+}
+
+function deduplicatePresets(entries: PresetHardwareEntry[]): PresetHardwareEntry[] {
+  const seen = new Set<string>()
+  const out: PresetHardwareEntry[] = []
+  for (const entry of entries) {
+    if (!entry?.id || seen.has(entry.id) || isExcludedPreset(entry)) continue
+    seen.add(entry.id)
+    out.push(entry)
+  }
+  return out
+}
+
+const ALL_PRESETS = deduplicatePresets(RAW_PRESETS)
 
 function isEdgeBoardPreset(entry: PresetHardwareEntry): boolean {
   const hay = `${entry.id} ${entry.name}`.toLowerCase()
@@ -98,17 +143,31 @@ function inferCategory(entry: PresetHardwareEntry): RigCategory {
   if (entry.category) return entry.category
   const id = entry.id.toLowerCase()
   const name = entry.name.toLowerCase()
-  if (id.startsWith('rpi-') || name.includes('raspberry') || id.includes('strix-halo')) return 'mini'
+  if (
+    id.startsWith('rpi-') ||
+    name.includes('raspberry') ||
+    id.includes('jetson') ||
+    name.includes('jetson') ||
+    id.includes('strix-halo') ||
+    id.includes('gb10') ||
+    id.includes('dgx-spark')
+  ) {
+    return 'mini'
+  }
   if (name.includes('macbook')) return 'macbook'
   if (name.includes('mac ')) return 'mac'
-  if (name.includes('laptop') || name.includes('proart')) return 'laptop'
+  if (name.includes('laptop')) return 'laptop'
   return 'pc'
 }
 
 function matchCpuId(entry: PresetHardwareEntry, category: RigCategory): string {
+  if (entry.cpuId !== undefined) return entry.cpuId ?? ''
   const hay = `${entry.id} ${entry.name}`.toLowerCase()
   if (hay.includes('max+ 395') || hay.includes('strix-halo')) {
     return CPUS.find(c => c.id === 'ryzen-ai-max-plus-395')?.id ?? ''
+  }
+  if (hay.includes('gb10') || hay.includes('dgx spark')) {
+    return CPUS.find(c => c.id === 'nvidia-gb10')?.id ?? 'nvidia-gb10'
   }
   if (hay.includes('m4 max')) {
     return CPUS.find(c => c.id === 'apple-m4-max')?.id ?? ''
@@ -123,9 +182,10 @@ function matchCpuId(entry: PresetHardwareEntry, category: RigCategory): string {
 }
 
 function matchGpuId(entry: PresetHardwareEntry, category: RigCategory): string {
+  if (entry.gpuId !== undefined) return entry.gpuId ?? ''
   const hay = `${entry.id} ${entry.name}`.toLowerCase()
-  if (hay.includes('5070 ti')) {
-    return GPUS.find(g => g.id === 'rtx-5070-ti-laptop-12gb')?.id ?? ''
+  if (hay.includes('gb10') || hay.includes('dgx spark')) {
+    return GPUS.find(g => g.id === 'nvidia-gb10-unified')?.id ?? 'nvidia-gb10-unified'
   }
   if (hay.includes('m4 max')) {
     return GPUS.find(g => g.id === 'apple-m4-max-gpu-40c')?.id ?? ''
@@ -138,29 +198,54 @@ function matchGpuId(entry: PresetHardwareEntry, category: RigCategory): string {
 }
 
 function matchRamProfile(entry: PresetHardwareEntry, category: RigCategory) {
+  if (entry.ramId) {
+    const explicit = RAMS.find(r => r.id === entry.ramId)
+    if (explicit) {
+      return {
+        id: explicit.id,
+        mtPerSec: entry.mtPerSec ?? explicit.defaultMtPerSec ?? 6400
+      }
+    }
+  }
   if (entry.mode === 'unified' || category === 'mac' || category === 'macbook' || category === 'mini') {
     const lpddr5x = RAMS.find(r => r.id === 'ram-lpddr5x-unified')
     const lpddr5 = RAMS.find(r => r.id === 'ram-lpddr5-unified')
     const chosen = entry.id.startsWith('rpi-') ? (lpddr5 ?? lpddr5x) : (lpddr5x ?? lpddr5)
     return {
       id: chosen?.id ?? '',
-      mtPerSec: chosen?.defaultMtPerSec ?? 6400
+      mtPerSec: entry.mtPerSec ?? chosen?.defaultMtPerSec ?? 6400
     }
   }
   const ddr5 = RAMS.find(r => r.id === 'ram-ddr5-std')
   return {
     id: ddr5?.id ?? '',
-    mtPerSec: ddr5?.defaultMtPerSec ?? 5600
+    mtPerSec: entry.mtPerSec ?? ddr5?.defaultMtPerSec ?? 5600
   }
 }
 
-function getEdgeRamOptions(entry: PresetHardwareEntry): number[] {
-  if (!isEdgeBoardPreset(entry)) return []
-  const baseOptions = [4, 8, 16]
-  if (entry.ramGb && !baseOptions.includes(entry.ramGb)) {
-    return [...baseOptions, entry.ramGb].sort((a, b) => a - b)
+function resolveEditableFields(entry: PresetHardwareEntry): PresetEditableField[] {
+  if (Array.isArray(entry.editableFields)) {
+    return [...new Set(entry.editableFields)]
   }
-  return baseOptions
+  const fields: PresetEditableField[] = []
+  if (entry.variants && entry.variants.length > 1) fields.push('variantId')
+  if (isEdgeBoardPreset(entry)) fields.push('ramGb')
+  return fields
+}
+
+function resolveRamOptions(entry: PresetHardwareEntry, variants: PresetVariantDefinition[]): number[] {
+  const fromVariants = variants.map(v => v.ramGb).filter(n => Number.isFinite(n) && n > 0)
+  if (fromVariants.length > 1) {
+    return [...new Set(fromVariants)].sort((a, b) => a - b)
+  }
+  if (isEdgeBoardPreset(entry) && !entry.variants?.length) {
+    const baseOptions = [4, 8, 16]
+    if (entry.ramGb && !baseOptions.includes(entry.ramGb)) {
+      return [...baseOptions, entry.ramGb].sort((a, b) => a - b)
+    }
+    return baseOptions
+  }
+  return []
 }
 
 export function getPresetsByCategory(category: RigCategory): CategoryDefaultPreset[] {
@@ -169,8 +254,11 @@ export function getPresetsByCategory(category: RigCategory): CategoryDefaultPres
     .map((preset) => {
       const cat = inferCategory(preset)
       const ram = matchRamProfile(preset, cat)
-      const edgeBoard = isEdgeBoardPreset(preset)
-      const ramOptions = getEdgeRamOptions(preset)
+      const variants = preset.variants ?? []
+      const editableFields = resolveEditableFields(preset)
+      const ramOptions = resolveRamOptions(preset, variants)
+      const locked = Boolean(preset.lockTopology ?? preset.lockParts)
+      const usesVariantSku = editableFields.includes('variantId') && variants.length > 0
 
       return {
         preset,
@@ -180,16 +268,94 @@ export function getPresetsByCategory(category: RigCategory): CategoryDefaultPres
         ramProfileId: ram.id,
         ramGb: preset.ramGb,
         mtPerSec: ram.mtPerSec,
-        locked: Boolean(preset.lockParts),
-        allowRamVariantSelection: edgeBoard,
+        locked,
+        editableFields,
+        variants,
+        allowRamVariantSelection: editableFields.includes('ramGb') && !usesVariantSku,
         ramCapacityOptions: ramOptions
       }
     })
 }
 
 export function isDefaultOnlyPreset(entry: PresetHardwareEntry): boolean {
+  if (isExcludedPreset(entry)) return true
+  if (entry.lockTopology || entry.formFactor === 'appliance') return true
   const cat = inferCategory(entry)
   return cat === 'laptop' || cat === 'mini' || cat === 'mac' || cat === 'macbook'
+}
+
+export function applyPresetVariant(
+  setup: ResolvedDefaultSetup,
+  overrides?: { variantId?: string; ramGb?: number; estimatedWatts?: number }
+): ResolvedDefaultSetup {
+  const variants = setup.variants
+  const chosenVariant = overrides?.variantId
+    ? variants.find(v => v.id === overrides.variantId)
+    : undefined
+
+  const nextCpuId = chosenVariant?.cpuId ?? setup.definition.cpuId ?? ''
+  const nextGpuId =
+    chosenVariant?.gpuId !== undefined
+      ? (chosenVariant.gpuId ?? '')
+      : (setup.definition.gpuId ?? '')
+  const cpu = CPUS.find(c => c.id === nextCpuId)
+  const gpu = GPUS.find(g => g.id === nextGpuId)
+
+  const nextRamGb =
+    chosenVariant?.ramGb ??
+    (setup.allowRamVariantSelection &&
+    overrides?.ramGb &&
+    setup.ramCapacityOptions.includes(overrides.ramGb)
+      ? overrides.ramGb
+      : setup.definition.ramGb)
+
+  const nextBandwidth = chosenVariant?.bandwidthGBs ?? setup.definition.ramBandwidthGBs
+
+  const nextWatts =
+    overrides?.estimatedWatts && overrides.estimatedWatts > 0
+      ? Math.round(overrides.estimatedWatts)
+      : chosenVariant?.estimatedWatts ?? setup.definition.estimatedWatts
+
+  const nextVramGb = chosenVariant?.vramGb ?? gpu?.vramGb ?? setup.definition.vramGb
+  const nextVramBw =
+    setup.definition.mode === 'unified'
+      ? nextBandwidth
+      : (gpu?.bandwidthGBs ?? setup.definition.vramBandwidthGBs)
+
+  const nextMtPerSec = chosenVariant?.mtPerSec ?? setup.definition.mtPerSec
+  const ram = RAMS.find(r => r.id === (setup.definition.ramId ?? ''))
+  const nextRamType = ram?.memoryType ?? setup.profile.components?.ramType ?? 'LPDDR5'
+
+  return {
+    ...setup,
+    cpuName: cpu?.name ?? chosenVariant?.label ?? setup.cpuName,
+    gpuName: gpu?.name ?? (setup.definition.mode === 'cpu-only' ? 'Nessuna (CPU/Edge)' : setup.gpuName),
+    definition: {
+      ...setup.definition,
+      cpuId: nextCpuId || null,
+      gpuId: nextGpuId || null,
+      ramGb: nextRamGb,
+      mtPerSec: nextMtPerSec,
+      vramGb: nextVramGb,
+      vramBandwidthGBs: nextVramBw,
+      ramBandwidthGBs: nextBandwidth,
+      estimatedWatts: nextWatts
+    },
+    profile: {
+      ...setup.profile,
+      ramGb: nextRamGb,
+      vramGb: nextVramGb,
+      vramBandwidthGBs: nextVramBw,
+      ramBandwidthGBs: nextBandwidth,
+      estimatedWatts: nextWatts,
+      components: {
+        cpu: cpu?.name ?? chosenVariant?.label ?? setup.profile.components?.cpu,
+        gpu: gpu?.name ?? (setup.definition.mode === 'cpu-only' ? 'Nessuna (CPU/Edge)' : setup.profile.components?.gpu),
+        ramType: nextRamType,
+        ramGb: nextRamGb
+      }
+    }
+  }
 }
 
 export function getDefaultSetupsByCategory(category?: RigCategory): ResolvedDefaultSetup[] {
@@ -202,7 +368,10 @@ export function getDefaultSetupsByCategory(category?: RigCategory): ResolvedDefa
       const ram = RAMS.find(r => r.id === item.ramProfileId)
 
       const resolvedVramGb = gpu?.vramGb ?? item.preset.vramGb
-      const resolvedVramBw = gpu?.bandwidthGBs ?? item.preset.vramBandwidthGBs
+      const resolvedVramBw =
+        item.preset.mode === 'unified'
+          ? (item.preset.vramBandwidthGBs ?? item.preset.ramBandwidthGBs ?? gpu?.bandwidthGBs ?? 0)
+          : (gpu?.bandwidthGBs ?? item.preset.vramBandwidthGBs)
       const resolvedWatts =
         item.preset.estimatedWatts ||
         Math.max(1, (cpu?.tdpWatts ?? 0) + (gpu?.tdpWatts ?? 0))
@@ -244,6 +413,9 @@ export function getDefaultSetupsByCategory(category?: RigCategory): ResolvedDefa
         ramBandwidthGBs: item.preset.ramBandwidthGBs,
         estimatedWatts: resolvedWatts,
         lockParts: item.locked,
+        lockTopology: item.locked,
+        editableFields: item.editableFields,
+        variants: item.variants,
         allowRamVariantSelection: item.allowRamVariantSelection,
         ramCapacityOptions: item.ramCapacityOptions,
         note: item.preset.note
@@ -256,6 +428,8 @@ export function getDefaultSetupsByCategory(category?: RigCategory): ResolvedDefa
         gpuName: profile.components?.gpu ?? '',
         ramName: ram?.name ?? 'Memoria integrata',
         locked: item.locked,
+        editableFields: item.editableFields,
+        variants: item.variants,
         allowRamVariantSelection: item.allowRamVariantSelection,
         ramCapacityOptions: item.ramCapacityOptions
       }

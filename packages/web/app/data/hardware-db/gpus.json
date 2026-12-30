@@ -916,5 +916,47 @@
     "bandwidthGBs": 256,
     "tdpWatts": 185,
     "priceEur": null
+  },
+  {
+    "id": "jetson-orin-nano-ampere-unified",
+    "vendor": "nvidia",
+    "name": "NVIDIA Jetson Orin Nano GPU (Ampere Unified)",
+    "aliases": ["jetson orin nano gpu", "orin nano gpu", "jetson orin nano super gpu"],
+    "categories": ["mini"],
+    "socId": "jetson-orin-nano-cpu",
+    "unified": true,
+    "vramGb": 0,
+    "memoryType": "UNIFIED",
+    "bandwidthGBs": 102,
+    "tdpWatts": 0,
+    "priceEur": null
+  },
+  {
+    "id": "jetson-agx-orin-ampere-unified",
+    "vendor": "nvidia",
+    "name": "NVIDIA Jetson AGX Orin GPU (Ampere Unified)",
+    "aliases": ["jetson agx orin gpu", "agx orin gpu"],
+    "categories": ["mini"],
+    "socId": "jetson-agx-orin-cpu",
+    "unified": true,
+    "vramGb": 0,
+    "memoryType": "UNIFIED",
+    "bandwidthGBs": 204.8,
+    "tdpWatts": 0,
+    "priceEur": null
+  },
+  {
+    "id": "jetson-thor-blackwell-unified",
+    "vendor": "nvidia",
+    "name": "NVIDIA Jetson Thor GPU (Blackwell Unified)",
+    "aliases": ["jetson thor gpu", "agx thor gpu", "jetson agx thor gpu"],
+    "categories": ["mini"],
+    "socId": "jetson-thor-cpu",
+    "unified": true,
+    "vramGb": 0,
+    "memoryType": "UNIFIED",
+    "bandwidthGBs": 273,
+    "tdpWatts": 0,
+    "priceEur": null
   }
 ]
