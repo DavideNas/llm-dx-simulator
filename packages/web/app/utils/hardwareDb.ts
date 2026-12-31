@@ -4,7 +4,7 @@ import cpusJson from '~/data/hardware-db/cpus.json'
 import gpusJson from '~/data/hardware-db/gpus.json'
 import ramJson from '~/data/hardware-db/ram.json'
 
-export const RIG_CATEGORIES = ['pc', 'mac', 'macbook', 'laptop', 'mini'] as const
+export const RIG_CATEGORIES = ['pc', 'workstation', 'mac', 'macbook', 'laptop', 'mini'] as const
 export type RigCategory = (typeof RIG_CATEGORIES)[number]
 
 export const MemoryType = {
@@ -49,7 +49,7 @@ export interface GpuDoc {
   socId?: string
   unified?: boolean
   vramGb: number
-  memoryType: 'GDDR6' | 'GDDR6X' | 'GDDR7' | 'HBM3' | 'UNIFIED'
+  memoryType: 'GDDR6' | 'GDDR6X' | 'GDDR7' | 'HBM3' | 'HBM3E' | 'UNIFIED'
   bandwidthGBs: number
   tdpWatts: number
   isLaptopDefault?: boolean
@@ -132,7 +132,7 @@ const normalize = (s: string) =>
 const normalizeMemType = (value: string) => value.trim().toUpperCase()
 
 export function canEnableDualGpu(cpu: CpuDoc | undefined, category: RigCategory): boolean {
-  if (category !== 'pc' || !cpu) return false
+  if ((category !== 'pc' && category !== 'workstation') || !cpu) return false
   if (cpu.topology === 'unified') return false
   if (typeof cpu.supportsMultiGpu === 'boolean') return cpu.supportsMultiGpu
   return (cpu.pcieLanes ?? 0) >= 20
@@ -203,7 +203,10 @@ export function getCompatibleRamOptions(
     cpuMtSet ? cpuMtSet.has(mt) : cpu.maxMtPerSec ? mt <= cpu.maxMtPerSec : true
   )
 
-  const cpuCapSet = cpu.supportedCapacitiesGb?.length ? new Set(cpu.supportedCapacitiesGb) : null
+  const cpuCapSet =
+    !profile.ecc && cpu.supportedCapacitiesGb?.length
+      ? new Set(cpu.supportedCapacitiesGb)
+      : null
   const capacitiesGb = profile.capacitiesGb.filter(cap => {
     if (cap < minCap) return false
     if (cpuCapSet) return cpuCapSet.has(cap)

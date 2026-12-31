@@ -54,6 +54,7 @@ const emit = defineEmits<{
 
 const CATEGORY_LABELS: Record<RigCategory, string> = {
   pc: 'PC Desktop',
+  workstation: 'Workstation',
   mac: 'Mac',
   macbook: 'MacBook',
   laptop: 'Laptop',
@@ -272,7 +273,9 @@ const selectedCpuWatts = computed<number | null>(() => readCpuWatts(selectedCpuD
 const compatibleGpus = computed<GpuDoc[]>(() => {
   const list = getCompatibleGpus(selectedCpuDoc.value, GPU_DOCS, activeCategory.value)
   if (
-    (activeCategory.value === 'laptop' || activeCategory.value === 'pc') &&
+    (activeCategory.value === 'laptop' ||
+      activeCategory.value === 'pc' ||
+      activeCategory.value === 'workstation') &&
     selectedCpuDoc.value?.topology !== 'unified'
   ) {
     return list.filter(g => !isAppleOrUnifiedGpu(g))
@@ -287,7 +290,7 @@ const dualGpuAllowed = computed<boolean>(() =>
 const isSharedLaneMultiGpuWarning = computed<boolean>(() => {
   const cpu = selectedCpuDoc.value
   if (!dualGpuEnabled.value || !dualGpuAllowed.value || !cpu) return false
-  return cpu.socket !== 'sTR5'
+  return cpu.socket !== 'sTR5' && cpu.socket !== 'SP5'
 })
 
 const compatibleRamProfiles = computed<RamDoc[]>(() =>
@@ -400,7 +403,11 @@ const rigUsesAtxPsu = computed(() =>
 )
 
 function isUnifiedContext(res: ParsedRigResult | null): boolean {
-  if (activeCategory.value === 'laptop' || activeCategory.value === 'pc') {
+  if (
+    activeCategory.value === 'laptop' ||
+    activeCategory.value === 'pc' ||
+    activeCategory.value === 'workstation'
+  ) {
     return selectedCpuDoc.value?.topology === 'unified'
   }
   return Boolean(
@@ -693,7 +700,7 @@ function selectCategory(cat: RigCategory) {
     }
   }
 
-  if ((cat === 'laptop' || cat === 'pc') && mode.value === 'unified') {
+  if ((cat === 'laptop' || cat === 'pc' || cat === 'workstation') && mode.value === 'unified') {
     mode.value = cat === 'laptop' ? 'hybrid-offload' : 'dedicated'
     manualOverrides.value.mode = false
   }
@@ -704,11 +711,15 @@ function selectCategory(cat: RigCategory) {
   }
 
   const currentGpu = GPU_DOCS.find(g => g.id === selectedGpuId.value)
-  if (currentGpu && (cat === 'laptop' || cat === 'pc') && isAppleOrUnifiedGpu(currentGpu)) {
+  if (
+    currentGpu &&
+    (cat === 'laptop' || cat === 'pc' || cat === 'workstation') &&
+    isAppleOrUnifiedGpu(currentGpu)
+  ) {
     selectedGpuId.value = ''
   }
 
-  if (cat !== 'pc') {
+  if (cat !== 'pc' && cat !== 'workstation') {
     dualGpuEnabled.value = false
     selectedSecondaryGpuId.value = ''
   }
@@ -777,7 +788,9 @@ function hydrateFromPreset(preset: CustomPresetRecord) {
 
   const rawMode = preset.mode ?? fallbackTelemetry.mode
   mode.value =
-    (resolvedCategory === 'laptop' || resolvedCategory === 'pc') &&
+    (resolvedCategory === 'laptop' ||
+      resolvedCategory === 'pc' ||
+      resolvedCategory === 'workstation') &&
     rawMode === 'unified' &&
     matchedCpu?.topology !== 'unified'
       ? resolvedCategory === 'laptop'
@@ -1276,7 +1289,7 @@ watch(
               {{ editingId ? 'Modifica Rig Custom' : 'Rig Builder' }} — Lane {{ lane.toUpperCase() }}
             </h3>
             <p class="text-xs text-slate-400">
-              Filtri a cascata su CPU, GPU e RAM (min 16 GB; varianti SKU su Mini PC/Edge); Dual GPU solo su PC discreti.
+              Filtri a cascata su CPU, GPU e RAM (min 16 GB; varianti SKU su Mini PC/Edge); Dual GPU su PC discreti e Workstation.
             </p>
           </div>
           <div class="flex items-center gap-2">
@@ -1508,7 +1521,7 @@ watch(
             </span>
           </div>
 
-          <div v-if="activeCategory === 'pc'" class="space-y-2 px-3 py-2">
+          <div v-if="activeCategory === 'pc' || activeCategory === 'workstation'" class="space-y-2 px-3 py-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <label class="flex items-center gap-2 text-xs font-medium text-slate-200">
                 <input
@@ -1638,13 +1651,15 @@ watch(
                 :disabled="isPartsLocked"
                 class="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
                 :class="lockedSelectClass"
-                @wheel.prevent="onSelectWheel($event, [1, 2, 4, 8], ramChannels, (val) => { ramChannels = Number(val); recalculateRamBandwidth() }, isPartsLocked)"
+                @wheel.prevent="onSelectWheel($event, [1, 2, 4, 8, 12, 16], ramChannels, (val) => { ramChannels = Number(val); recalculateRamBandwidth() }, isPartsLocked)"
                 @change="recalculateRamBandwidth"
               >
                 <option :value="1">1x</option>
                 <option :value="2">2x</option>
                 <option :value="4">4x</option>
                 <option :value="8">8x</option>
+                <option :value="12">12x</option>
+                <option :value="16">16x</option>
               </select>
             </label>
             <label>

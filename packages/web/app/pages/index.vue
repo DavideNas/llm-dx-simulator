@@ -74,7 +74,9 @@ const ALLOWED_PRICE_HOSTS = new Set([
   'geizhals.de',
   'www.geizhals.de',
   'www.trovaprezzi.it',
-  'trovaprezzi.it'
+  'trovaprezzi.it',
+  'www.olares.com',
+  'olares.com'
 ])
 
 function safeExternalUrl(rawUrl: string | undefined): string {
@@ -650,6 +652,14 @@ function poolGbFor(hw: CustomPresetRecord | undefined): number {
   return hw.mode === 'unified' ? Math.max(vram, ram) : vram + ram
 }
 
+function poolBreakdownFor(hw: CustomPresetRecord | undefined): string {
+  if (!hw) return ''
+  const vram = Number.isFinite(hw.vramGb) ? Math.max(0, hw.vramGb) : 0
+  const ram = Number.isFinite(hw.ramGb) ? Math.max(0, hw.ramGb) : 0
+  if (hw.mode === 'unified') return `Unified ${Math.max(vram, ram)} GB`
+  return `${vram}G VRAM + ${ram}G RAM`
+}
+
 function createFallbackStreamer() {
   return {
     output: ref(''),
@@ -1185,7 +1195,11 @@ watch(
             >
               {{ TASK_LABELS[derivedTaskType] }}: {{ FIT_BADGE_STYLES[fitA.badge].label }}
             </span>
-            <span v-if="estA" class="text-[11px] text-slate-400">
+            <span
+              v-if="estA"
+              class="text-[11px] text-slate-400"
+              :title="`Pool totale: ${poolBreakdownFor(hwA)} (${estA.psuLabel})`"
+            >
               {{ estA.requiredMemoryGb }} / {{ poolGbFor(hwA) }} GB
             </span>
             <span
@@ -1214,7 +1228,13 @@ watch(
             <div class="text-[11px] text-slate-400">BW Eff.</div>
             <div class="text-base font-semibold text-white">{{ estA?.effectiveBandwidthGBs ?? '—' }} GB/s</div>
           </div>
-          <div>
+          <div
+            :title="
+              estA
+                ? `Load ${estA.estimatedWatts}W · Presa ${estA.wallWatts}W (${estA.psuLabel}) · Replay ${replaySpeed}×`
+                : undefined
+            "
+          >
             <div class="text-[11px] text-slate-400">Load</div>
             <div class="text-base font-semibold text-white">{{ estA?.estimatedWatts ?? '—' }}W</div>
             <div v-if="estA" class="text-[10px] text-slate-400">
@@ -1272,9 +1292,10 @@ watch(
                 target="_blank"
                 rel="noopener noreferrer nofollow"
                 referrerpolicy="no-referrer"
+                :title="item.query"
                 class="shrink-0 text-[11px] text-sky-400 hover:underline"
               >
-                Cerca →
+                {{ item.isOverride ? `${item.sourceLabel ?? 'Ufficiale'} →` : 'Cerca →' }}
               </a>
             </li>
           </ul>
@@ -1334,7 +1355,11 @@ watch(
             >
               {{ TASK_LABELS[derivedTaskType] }}: {{ FIT_BADGE_STYLES[fitB.badge].label }}
             </span>
-            <span v-if="estB" class="text-[11px] text-slate-400">
+            <span
+              v-if="estB"
+              class="text-[11px] text-slate-400"
+              :title="`Pool totale: ${poolBreakdownFor(hwB)} (${estB.psuLabel})`"
+            >
               {{ estB.requiredMemoryGb }} / {{ poolGbFor(hwB) }} GB
             </span>
             <span
@@ -1363,7 +1388,13 @@ watch(
             <div class="text-[11px] text-slate-400">BW Eff.</div>
             <div class="text-base font-semibold text-white">{{ estB?.effectiveBandwidthGBs ?? '—' }} GB/s</div>
           </div>
-          <div>
+          <div
+            :title="
+              estB
+                ? `Load ${estB.estimatedWatts}W · Presa ${estB.wallWatts}W (${estB.psuLabel}) · Replay ${replaySpeed}×`
+                : undefined
+            "
+          >
             <div class="text-[11px] text-slate-400">Load</div>
             <div class="text-base font-semibold text-white">{{ estB?.estimatedWatts ?? '—' }}W</div>
             <div v-if="estB" class="text-[10px] text-slate-400">
@@ -1421,9 +1452,10 @@ watch(
                 target="_blank"
                 rel="noopener noreferrer nofollow"
                 referrerpolicy="no-referrer"
+                :title="item.query"
                 class="shrink-0 text-[11px] text-amber-400 hover:underline"
               >
-                Cerca →
+                {{ item.isOverride ? `${item.sourceLabel ?? 'Ufficiale'} →` : 'Cerca →' }}
               </a>
             </li>
           </ul>

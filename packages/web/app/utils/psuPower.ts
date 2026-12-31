@@ -71,7 +71,7 @@ export function usesAtxPsu(context?: HardwarePowerContext): boolean {
     return false
   }
 
-  if (category === 'pc' || context.dualGpuEnabled) {
+  if (category === 'pc' || category === 'workstation' || context.dualGpuEnabled) {
     return true
   }
 

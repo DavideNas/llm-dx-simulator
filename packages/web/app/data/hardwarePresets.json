@@ -20,6 +20,50 @@
     "note": "SoC unificato NVIDIA GB10 con banda ~273 GB/s; configurazione bloccata."
   },
   {
+    "id": "asus-ascent-gx10-gb10",
+    "name": "ASUS Ascent GX10",
+    "category": "mini",
+    "formFactor": "appliance",
+    "mode": "unified",
+    "lockTopology": true,
+    "lockParts": true,
+    "editableFields": ["variantId"],
+    "cpuId": "nvidia-gb10",
+    "gpuId": "nvidia-gb10-unified",
+    "ramId": "ram-lpddr5x-unified",
+    "ramGb": 128,
+    "mtPerSec": 8533,
+    "vramGb": 128,
+    "vramBandwidthGBs": 273,
+    "ramBandwidthGBs": 273,
+    "estimatedWatts": 140,
+    "variants": [
+      {
+        "id": "gx10-64gb",
+        "label": "SKU 64 GB Unified (LPDDR5X-8533 · 273 GB/s)",
+        "cpuId": "nvidia-gb10",
+        "gpuId": "nvidia-gb10-unified",
+        "ramGb": 64,
+        "vramGb": 64,
+        "mtPerSec": 8533,
+        "bandwidthGBs": 273,
+        "estimatedWatts": 130
+      },
+      {
+        "id": "gx10-128gb",
+        "label": "SKU 128 GB Unified (LPDDR5X-8533 · 273 GB/s)",
+        "cpuId": "nvidia-gb10",
+        "gpuId": "nvidia-gb10-unified",
+        "ramGb": 128,
+        "vramGb": 128,
+        "mtPerSec": 8533,
+        "bandwidthGBs": 273,
+        "estimatedWatts": 140
+      }
+    ],
+    "note": "Desktop AI supercomputer ASUS su NVIDIA GB10 (64/128 GB LPDDR5X unificata, ~273 GB/s)."
+  },
+  {
     "id": "dell-pro-max-gb10-mini",
     "name": "Dell Pro Max with GB10",
     "category": "mini",
@@ -38,6 +82,26 @@
     "ramBandwidthGBs": 273,
     "estimatedWatts": 140,
     "note": "Mini PC AI Dell Pro Max con NVIDIA GB10 e 128 GB LPDDR5x unificata (~273 GB/s)."
+  },
+  {
+    "id": "olares-one-rtx5090m",
+    "name": "Olares One",
+    "category": "mini",
+    "formFactor": "appliance",
+    "mode": "hybrid-offload",
+    "lockTopology": true,
+    "lockParts": true,
+    "editableFields": [],
+    "cpuId": "core-ultra-9-275hx",
+    "gpuId": "rtx-5090-laptop-24gb",
+    "ramId": "ram-ddr5-std",
+    "ramGb": 96,
+    "mtPerSec": 5600,
+    "vramGb": 24,
+    "vramBandwidthGBs": 896,
+    "ramBandwidthGBs": 89.6,
+    "estimatedWatts": 230,
+    "note": "Core Ultra 9 275HX + RTX 5090 Laptop (24 GB GDDR7, ~896 GB/s) + 96 GB DDR5-5600; carico combinato ~230 W."
   },
   {
     "id": "amd-strix-halo-mini-pc",

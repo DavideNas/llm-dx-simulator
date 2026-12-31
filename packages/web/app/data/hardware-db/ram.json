@@ -12,16 +12,42 @@
     "tdpWattsPerStick": 3
   },
   {
+    "id": "ram-ddr4-ecc-rdimm",
+    "name": "DDR4 ECC RDIMM",
+    "memoryType": "DDR4",
+    "categories": ["workstation"],
+    "unified": false,
+    "mtPerSecOptions": [2666, 2933, 3200],
+    "capacitiesGb": [32, 64, 128, 256, 512],
+    "defaultMtPerSec": 3200,
+    "defaultCapacityGb": 128,
+    "tdpWattsPerStick": 5,
+    "ecc": true
+  },
+  {
     "id": "ram-ddr5-std",
     "name": "DDR5",
     "memoryType": "DDR5",
-    "categories": ["pc", "laptop"],
+    "categories": ["pc", "workstation", "laptop"],
     "unified": false,
     "mtPerSecOptions": [4800, 5200, 5600, 6000, 6400, 7200],
     "capacitiesGb": [16, 24, 32, 48, 64, 96, 128, 192, 256],
     "defaultMtPerSec": 5600,
     "defaultCapacityGb": 32,
     "tdpWattsPerStick": 5
+  },
+  {
+    "id": "ram-ddr5-ecc-rdimm",
+    "name": "DDR5 ECC RDIMM",
+    "memoryType": "DDR5",
+    "categories": ["workstation"],
+    "unified": false,
+    "mtPerSecOptions": [4800, 5200, 5600, 6400],
+    "capacitiesGb": [64, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048],
+    "defaultMtPerSec": 4800,
+    "defaultCapacityGb": 256,
+    "tdpWattsPerStick": 8,
+    "ecc": true
   },
   {
     "id": "ram-lpddr4x-edge",
@@ -51,7 +77,7 @@
     "id": "ram-lpddr5x-unified",
     "name": "LPDDR5X (Unified)",
     "memoryType": "LPDDR5X",
-    "categories": ["mac", "macbook", "laptop", "mini"],
+    "categories": ["mac", "macbook", "laptop", "mini", "workstation"],
     "unified": true,
     "mtPerSecOptions": [7500, 8000, 8533, 9600],
     "capacitiesGb": [16, 24, 32, 36, 48, 64, 96, 128, 256, 512],

@@ -109,7 +109,7 @@ type RamRecord = {
   defaultMtPerSec?: number
 }
 
-const ALL_CATEGORIES: RigCategory[] = ['pc', 'mac', 'macbook', 'laptop', 'mini']
+const ALL_CATEGORIES: RigCategory[] = ['pc', 'workstation', 'mac', 'macbook', 'laptop', 'mini']
 
 const RAW_PRESETS = hardwarePresetsJson as PresetHardwareEntry[]
 const CPUS = cpusJson as CpuRecord[]
@@ -150,23 +150,37 @@ function inferCategory(entry: PresetHardwareEntry): RigCategory {
     name.includes('jetson') ||
     id.includes('strix-halo') ||
     id.includes('gb10') ||
-    id.includes('dgx-spark')
+    id.includes('dgx-spark') ||
+    id.includes('ascent-gx10') ||
+    id.includes('olares')
   ) {
     return 'mini'
   }
   if (name.includes('macbook')) return 'macbook'
   if (name.includes('mac ')) return 'mac'
   if (name.includes('laptop')) return 'laptop'
+  if (id.includes('workstation') || name.includes('workstation') || name.includes('epyc') || name.includes('threadripper')) {
+    return 'workstation'
+  }
   return 'pc'
 }
 
 function matchCpuId(entry: PresetHardwareEntry, category: RigCategory): string {
   if (entry.cpuId !== undefined) return entry.cpuId ?? ''
   const hay = `${entry.id} ${entry.name}`.toLowerCase()
+  if (hay.includes('olares')) {
+    return CPUS.find(c => c.id === 'intel-core-ultra-9-275hx')?.id ?? ''
+  }
+  if (hay.includes('epyc')) {
+    return CPUS.find(c => c.id === 'epyc-9654')?.id ?? ''
+  }
+  if (hay.includes('threadripper')) {
+    return CPUS.find(c => c.id === 'threadripper-7960x')?.id ?? ''
+  }
   if (hay.includes('max+ 395') || hay.includes('strix-halo')) {
     return CPUS.find(c => c.id === 'ryzen-ai-max-plus-395')?.id ?? ''
   }
-  if (hay.includes('gb10') || hay.includes('dgx spark')) {
+  if (hay.includes('gb10') || hay.includes('dgx spark') || hay.includes('ascent gx10')) {
     return CPUS.find(c => c.id === 'nvidia-gb10')?.id ?? 'nvidia-gb10'
   }
   if (hay.includes('m4 max')) {
@@ -184,7 +198,16 @@ function matchCpuId(entry: PresetHardwareEntry, category: RigCategory): string {
 function matchGpuId(entry: PresetHardwareEntry, category: RigCategory): string {
   if (entry.gpuId !== undefined) return entry.gpuId ?? ''
   const hay = `${entry.id} ${entry.name}`.toLowerCase()
-  if (hay.includes('gb10') || hay.includes('dgx spark')) {
+  if (hay.includes('olares') || hay.includes('5090')) {
+    return GPUS.find(g => g.id === 'rtx-5090-laptop-24gb')?.id ?? ''
+  }
+  if (hay.includes('mi300x') || hay.includes('instinct')) {
+    return GPUS.find(g => g.id === 'instinct-mi300x-192gb')?.id ?? ''
+  }
+  if (hay.includes('rtx pro 6000') || hay.includes('pro 6000')) {
+    return GPUS.find(g => g.id === 'rtx-pro-6000-blackwell-ws-96gb')?.id ?? ''
+  }
+  if (hay.includes('gb10') || hay.includes('dgx spark') || hay.includes('ascent gx10')) {
     return GPUS.find(g => g.id === 'nvidia-gb10-unified')?.id ?? 'nvidia-gb10-unified'
   }
   if (hay.includes('m4 max')) {
@@ -248,6 +271,13 @@ function resolveRamOptions(entry: PresetHardwareEntry, variants: PresetVariantDe
   return []
 }
 
+function resolveCpuDisplayName(entry: PresetHardwareEntry, cpu?: CpuRecord): string {
+  if (cpu?.name) return cpu.name
+  if (entry.components?.cpu) return entry.components.cpu
+  if (entry.lockParts || entry.formFactor === 'appliance') return entry.name
+  return 'CPU non specificata'
+}
+
 export function getPresetsByCategory(category: RigCategory): CategoryDefaultPreset[] {
   return ALL_PRESETS
     .filter(entry => inferCategory(entry) === category)
@@ -281,7 +311,7 @@ export function isDefaultOnlyPreset(entry: PresetHardwareEntry): boolean {
   if (isExcludedPreset(entry)) return true
   if (entry.lockTopology || entry.formFactor === 'appliance') return true
   const cat = inferCategory(entry)
-  return cat === 'laptop' || cat === 'mini' || cat === 'mac' || cat === 'macbook'
+  return cat === 'laptop' || cat === 'mini' || cat === 'mac' || cat === 'macbook' || cat === 'workstation'
 }
 
 export function applyPresetVariant(
@@ -322,13 +352,19 @@ export function applyPresetVariant(
       ? nextBandwidth
       : (gpu?.bandwidthGBs ?? setup.definition.vramBandwidthGBs)
 
+  const nextRamBw =
+    setup.definition.mode === 'unified'
+      ? nextBandwidth
+      : (chosenVariant?.bandwidthGBs ?? setup.definition.ramBandwidthGBs)
+
   const nextMtPerSec = chosenVariant?.mtPerSec ?? setup.definition.mtPerSec
   const ram = RAMS.find(r => r.id === (setup.definition.ramId ?? ''))
   const nextRamType = ram?.memoryType ?? setup.profile.components?.ramType ?? 'LPDDR5'
+  const nextCpuName = cpu?.name ?? chosenVariant?.label ?? setup.cpuName
 
   return {
     ...setup,
-    cpuName: cpu?.name ?? chosenVariant?.label ?? setup.cpuName,
+    cpuName: nextCpuName,
     gpuName: gpu?.name ?? (setup.definition.mode === 'cpu-only' ? 'Nessuna (CPU/Edge)' : setup.gpuName),
     definition: {
       ...setup.definition,
@@ -338,7 +374,7 @@ export function applyPresetVariant(
       mtPerSec: nextMtPerSec,
       vramGb: nextVramGb,
       vramBandwidthGBs: nextVramBw,
-      ramBandwidthGBs: nextBandwidth,
+      ramBandwidthGBs: nextRamBw,
       estimatedWatts: nextWatts
     },
     profile: {
@@ -346,10 +382,10 @@ export function applyPresetVariant(
       ramGb: nextRamGb,
       vramGb: nextVramGb,
       vramBandwidthGBs: nextVramBw,
-      ramBandwidthGBs: nextBandwidth,
+      ramBandwidthGBs: nextRamBw,
       estimatedWatts: nextWatts,
       components: {
-        cpu: cpu?.name ?? chosenVariant?.label ?? setup.profile.components?.cpu,
+        cpu: nextCpuName,
         gpu: gpu?.name ?? (setup.definition.mode === 'cpu-only' ? 'Nessuna (CPU/Edge)' : setup.profile.components?.gpu),
         ramType: nextRamType,
         ramGb: nextRamGb
@@ -376,6 +412,8 @@ export function getDefaultSetupsByCategory(category?: RigCategory): ResolvedDefa
         item.preset.estimatedWatts ||
         Math.max(1, (cpu?.tdpWatts ?? 0) + (gpu?.tdpWatts ?? 0))
 
+      const resolvedCpuName = resolveCpuDisplayName(item.preset, cpu)
+
       const profile: HardwareProfile = {
         ...item.preset,
         id: item.preset.id,
@@ -388,7 +426,7 @@ export function getDefaultSetupsByCategory(category?: RigCategory): ResolvedDefa
         ramBandwidthGBs: item.preset.ramBandwidthGBs,
         estimatedWatts: resolvedWatts,
         components: {
-          cpu: cpu?.name ?? item.preset.components?.cpu ?? item.preset.name,
+          cpu: resolvedCpuName,
           gpu:
             gpu?.name ??
             item.preset.components?.gpu ??
@@ -424,7 +462,7 @@ export function getDefaultSetupsByCategory(category?: RigCategory): ResolvedDefa
       return {
         definition,
         profile,
-        cpuName: profile.components?.cpu ?? item.preset.name,
+        cpuName: resolvedCpuName,
         gpuName: profile.components?.gpu ?? '',
         ramName: ram?.name ?? 'Memoria integrata',
         locked: item.locked,

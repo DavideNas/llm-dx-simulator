@@ -39,7 +39,7 @@ export interface ParsedRigResult {
 
 function extractGpuVramGb(text: string): number | undefined {
   const match = text.match(
-    /\b(?:rtx|gtx|rx|arc|radeon|geforce)[^.\n;]{0,40}?\b(8|12|16|20|24|32|48|64|80|96|128)\s?GB\b/i
+    /\b(?:rtx(?:\s+pro)?|gtx|rx|arc|radeon(?:\s+ai\s+pro)?|geforce|instinct(?:\s+mi)?|mi)[^.\n;]{0,48}?\b(8|12|16|20|24|32|48|64|80|96|128|192|256)\s?GB\b/i
   )
   return match ? Number(match[1]) : undefined
 }
@@ -62,6 +62,13 @@ function inferCategory(cleaned: string, matchedCpu?: CpuDoc): RigCategory {
   if (/\b(mac\s+(studio|mini|pro)|imac)\b/i.test(cleaned)) return 'mac'
   if (/\b(mini\s*pc|minisforum|beelink|dgx\s+spark|gb10)\b/i.test(cleaned)) return 'mini'
   if (/\b(laptop|notebook|p16|proart|zephyrus|thinkpad|rog)\b/i.test(cleaned)) return 'laptop'
+  if (
+    /\b(workstation|epyc|threadripper|rtx\s+pro|radeon\s+ai\s+pro|instinct\s+mi|mi300x|mi325x)\b/i.test(
+      cleaned
+    )
+  ) {
+    return 'workstation'
+  }
 
   if (matchedCpu?.categories?.length) {
     if (matchedCpu.categories.includes('pc')) return 'pc'
@@ -78,12 +85,12 @@ export function parseAndResolveRig(input: string): ParsedRigResult {
   const isUnifiedText = /\b(unified\s+memory|memoria\s+unificata|gb10|dgx\s+spark)\b/i.test(cleaned)
 
   const cpuMatch = cleaned.match(
-    /\b((?:AMD\s+)?Ryzen(?:\s+AI)?\s+[0-9A-Z\s-]+?|Apple\s+M[1-5](?:\s+(?:Pro|Max|Ultra))?|Intel\s+Core(?:\s+Ultra)?\s+(?:i[3579]-)?[0-9A-Z-]+|Threadripper\s+[0-9A-Z-]+|NVIDIA\s+GB10(?:\s+Superchip)?)(?=\s*,|\s+\d{1,3}\s?GB|\s+(?:GeForce|Radeon|RTX|Arc|Apple)\b|$)/i
+    /\b((?:AMD\s+)?(?:Ryzen(?:\s+AI)?\s+[0-9A-Z\s-]+?|EPYC\s+[0-9A-Z-]+|Threadripper\s+[0-9A-Z-]+)|Apple\s+M[1-5](?:\s+(?:Pro|Max|Ultra))?|Intel\s+Core(?:\s+Ultra)?\s+(?:i[3579]-)?[0-9A-Z-]+|NVIDIA\s+GB10(?:\s+Superchip)?)(?=\s*,|\s+\d{1,3}\s?GB|\s+(?:GeForce|Radeon|RTX|Arc|Apple|Instinct)\b|$)/i
   )
   const gpuMatch = cleaned.match(
-    /\b((?:NVIDIA\s+)?(?:GeForce\s+)?RTX\s+[0-9]{3,4}(?:\s+Ti)?(?:\s+SUPER)?|NVIDIA\s+GB10(?:\s+Superchip)?|Apple\s+M[1-5](?:\s+(?:Pro|Max|Ultra))?|RX\s+[0-9]{4}(?:\s+XT)?)/i
+    /\b((?:NVIDIA\s+)?(?:GeForce\s+)?RTX(?:\s+PRO)?\s+[0-9]{3,4}(?:\s+Blackwell)?(?:\s+(?:Workstation|Max-Q|Server|Ti|SUPER))?|(?:AMD\s+)?Radeon\s+AI\s+PRO\s+[A-Z0-9-]+|(?:AMD\s+)?Instinct\s+MI[0-9A-Z]+|NVIDIA\s+GB10(?:\s+Superchip)?|Apple\s+M[1-5](?:\s+(?:Pro|Max|Ultra))?|RX\s+[0-9]{4}(?:\s+XT)?)/i
   )
-  const dualGpuMatch = /\b(dual\s+gpu|2x\s+(?:rtx|rx)|sli|nvlink)\b/i.test(cleaned)
+  const dualGpuMatch = /\b(dual\s+gpu|2x\s+(?:rtx|rx|mi\d+)|sli|nvlink)\b/i.test(cleaned)
   const storageMatch = cleaned.match(/\b(256|512)\s?GB\b|\b([1248])\s?TB\b/i)
 
   const cpuQuery = cpuMatch?.[1]?.trim()

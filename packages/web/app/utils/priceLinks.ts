@@ -7,6 +7,46 @@ export interface ComponentPriceLink {
   label: string
   query: string
   url: string
+  sourceLabel?: string
+  isOverride?: boolean
+  note?: string
+}
+
+export interface HardwareLinkOverride {
+  url: string
+  sourceLabel: string
+  preferredAggregator?: PriceAggregator
+  note?: string
+}
+
+const HARDWARE_LINK_OVERRIDES: Record<string, HardwareLinkOverride> = {
+  'olares-one-rtx5090m': {
+    url: 'https://www.olares.com/one',
+    sourceLabel: 'Sito ufficiale',
+    note: 'Aggregatori non affidabili per questo SKU e campagna Kickstarter non aggiornata'
+  }
+}
+
+export function getHardwareLinkOverride(
+  hw: Pick<HardwareProfile, 'id' | 'name'> | string | undefined
+): HardwareLinkOverride | null {
+  if (!hw) return null
+
+  if (typeof hw === 'string') {
+    if (HARDWARE_LINK_OVERRIDES[hw]) return HARDWARE_LINK_OVERRIDES[hw]
+    if (/\bolares\s+one\b/i.test(hw)) {
+      return HARDWARE_LINK_OVERRIDES['olares-one-rtx5090m'] ?? null
+    }
+    return null
+  }
+
+  if (hw.id && HARDWARE_LINK_OVERRIDES[hw.id]) {
+    return HARDWARE_LINK_OVERRIDES[hw.id]
+  }
+  if (hw.name && /\bolares\s+one\b/i.test(hw.name)) {
+    return HARDWARE_LINK_OVERRIDES['olares-one-rtx5090m'] ?? null
+  }
+  return null
 }
 
 function normalizeQuery(raw: string): string {
@@ -85,6 +125,9 @@ export function getHardwareComponentLinks(
 ): ComponentPriceLink[] {
   if (!hw) return []
 
+  const override = getHardwareLinkOverride(hw)
+  const effectiveAggregator = override?.preferredAggregator ?? aggregator
+
   const isEdgeSbc =
     hw.mode === 'cpu-only' || /raspberry\s*pi/i.test(hw.name)
 
@@ -95,7 +138,10 @@ export function getHardwareComponentLinks(
         role: 'SBC',
         label: hw.name,
         query,
-        url: buildAggregatorUrl(query, aggregator)
+        url: override?.url ?? buildAggregatorUrl(query, effectiveAggregator),
+        sourceLabel: override?.sourceLabel,
+        isOverride: Boolean(override),
+        note: override?.note
       }
     ]
   }
@@ -114,7 +160,10 @@ export function getHardwareComponentLinks(
         role: 'System',
         label: hw.name,
         query,
-        url: buildAggregatorUrl(query, aggregator)
+        url: override?.url ?? buildAggregatorUrl(query, effectiveAggregator),
+        sourceLabel: override?.sourceLabel,
+        isOverride: Boolean(override),
+        note: override?.note
       }
     ]
   }
@@ -138,19 +187,19 @@ export function getHardwareComponentLinks(
       role: 'GPU',
       label: gpuQuery,
       query: gpuQuery,
-      url: buildAggregatorUrl(gpuQuery, aggregator)
+      url: buildAggregatorUrl(gpuQuery, effectiveAggregator)
     },
     {
       role: 'CPU',
       label: cpuQuery,
       query: cpuQuery,
-      url: buildAggregatorUrl(cpuQuery, aggregator)
+      url: buildAggregatorUrl(cpuQuery, effectiveAggregator)
     },
     {
       role: 'RAM',
       label: ramQuery,
       query: ramQuery,
-      url: buildAggregatorUrl(ramQuery, aggregator)
+      url: buildAggregatorUrl(ramQuery, effectiveAggregator)
     }
   ]
 }

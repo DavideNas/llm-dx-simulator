@@ -150,18 +150,18 @@ export function useInferenceMath() {
       const safeGpuBw = Math.max(1, vramBandwidthGBs * dualGpuShareBoost)
       const safeRamBw = Math.max(1, ramBandwidthGBs)
 
-      const pcieContention = 1.35 + offloadFraction * 0.65
+      // componentTime già incorpora il peso di PCIe/RAM; evitiamo una seconda penalità drastica.
+      const pcieContention = 1.2 + offloadFraction * 0.45
       const componentTime =
         gpuFraction / safeGpuBw + (offloadFraction * pcieContention) / safeRamBw
 
       baseBandwidthGBs = componentTime > 0 ? 1 / componentTime : safeRamBw
-      regimeEfficiency = clamp(0.72 - offloadFraction * 0.25, 0.42, 0.72)
+      regimeEfficiency = clamp(0.78 - offloadFraction * 0.15, 0.55, 0.78)
 
       if (fitsInMemory) {
-        offloadPenalty = clamp(0.78 - offloadFraction * 0.32, 0.42, 0.82)
+        offloadPenalty = clamp(0.95 - offloadFraction * 0.12, 0.82, 0.95)
       } else {
-        const baseHybridFactor = clamp(0.72 - offloadFraction * 0.28, 0.38, 0.75)
-        offloadPenalty = clamp(baseHybridFactor * (0.45 + poolRatio * 0.55), 0.25, 0.72)
+        offloadPenalty = clamp(0.55 + poolRatio * 0.3, 0.55, 0.85)
       }
     }
 

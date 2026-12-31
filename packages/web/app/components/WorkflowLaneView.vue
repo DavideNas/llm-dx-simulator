@@ -570,12 +570,20 @@ function formatCtxK(tokens: number): string {
         <span class="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[10px] text-slate-200">
           {{ agentNodes.length }} {{ agentNodes.length === 1 ? 'riquadro' : 'agenti' }}
         </span>
-        <span class="text-slate-300">
+        <span
+          class="text-slate-300"
+          :title="`Durata macchina stimata per l’intero workflow: ${formatDuration(simulation.totalWallSec)}`"
+        >
           {{ durationLabel(simulation.totalWallSec) }}
           <strong class="font-mono text-white">{{ formatDuration(simulation.totalWallSec) }}</strong>
         </span>
         <span class="text-slate-500">·</span>
-        <span class="text-slate-400">{{ simulation.totalWh }} Wh</span>
+        <span
+          class="text-slate-400"
+          :title="`Energia stimata alla presa per il workflow (potenza alla presa × durata · Replay ${replaySpeed}×)`"
+        >
+          {{ simulation.totalWh }} Wh
+        </span>
         <span class="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
           Replay {{ replaySpeed }}×
         </span>
