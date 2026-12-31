@@ -35,10 +35,7 @@ import {
   normalizePsuTier,
   type PsuTier
 } from '~/utils/psuPower'
-import {
-  getHardwareComponentLinks,
-  type PriceAggregator
-} from '~/utils/priceLinks'
+import { getHardwareComponentLinks, isAllowedPriceUrl } from '~/utils/priceLinks'
 
 type ModelPresetWithFit = (typeof modelPresets)[number] & ModelTaskFitInput
 
@@ -80,15 +77,8 @@ const ALLOWED_PRICE_HOSTS = new Set([
 ])
 
 function safeExternalUrl(rawUrl: string | undefined): string {
-  if (!rawUrl) return '#top'
-  try {
-    const parsed = new URL(rawUrl)
-    if (parsed.protocol !== 'https:') return '#top'
-    const host = parsed.hostname.toLowerCase()
-    return ALLOWED_PRICE_HOSTS.has(host) ? parsed.toString() : '#top'
-  } catch {
-    return '#top'
-  }
+  if (!rawUrl || !isAllowedPriceUrl(rawUrl)) return '#top'
+  return new URL(rawUrl).toString()
 }
 
 const wheelAccum = new WeakMap<HTMLElement, number>()
@@ -174,7 +164,6 @@ const FIT_BADGE_STYLES: Record<FitBadge, { label: string; classes: string; dot: 
 const BASE_CONTEXT_OPTIONS = [4096, 16384, 32768, 65536, 128000, 262144]
 const REPLAY_SPEED_OPTIONS = [10, 12, 15] as const
 const EFFORT_OPTIONS = ['low', 'medium', 'high', 'extra', 'max'] as const
-const PRICE_AGGREGATOR_OPTIONS: readonly PriceAggregator[] = ['idealo', 'geizhals', 'trovaprezzi']
 const WORKFLOW_IDS = WORKFLOW_PRESETS.map(wf => wf.id)
 
 function formatContextLabel(tokens: number): string {
@@ -347,7 +336,6 @@ function getCombinedDifficulty(
 }
 
 const psuTier = ref<PsuTier>(normalizePsuTier(route.query.psu, 'gold'))
-const priceAggregator = ref<PriceAggregator>('idealo')
 const reasoningEffort = ref<ReasoningEffort>(normalizeEffort(route.query.effort))
 const replaySpeed = ref<ReplaySpeed>(normalizeReplaySpeed(route.query.speed))
 
@@ -633,15 +621,23 @@ const anyLaneUsesAtxPsu = computed(() =>
 )
 
 const linksA = computed(() =>
-  getHardwareComponentLinks(hwA.value, priceAggregator.value).map(item => ({
+  getHardwareComponentLinks(hwA.value).map(item => ({
     ...item,
-    url: safeExternalUrl(item.url)
+    url: safeExternalUrl(item.url),
+    storeLinks: item.storeLinks.map(store => ({
+      ...store,
+      url: safeExternalUrl(store.url)
+    }))
   }))
 )
 const linksB = computed(() =>
-  getHardwareComponentLinks(hwB.value, priceAggregator.value).map(item => ({
+  getHardwareComponentLinks(hwB.value).map(item => ({
     ...item,
-    url: safeExternalUrl(item.url)
+    url: safeExternalUrl(item.url),
+    storeLinks: item.storeLinks.map(store => ({
+      ...store,
+      url: safeExternalUrl(store.url)
+    }))
   }))
 )
 
@@ -1095,19 +1091,6 @@ watch(
             </select>
           </label>
 
-          <label class="flex items-center gap-2 text-xs text-slate-300">
-            <span>Prezzi</span>
-            <select
-              v-model="priceAggregator"
-              class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
-              @wheel="handleWheelCycle($event, PRICE_AGGREGATOR_OPTIONS, priceAggregator, v => (priceAggregator = v))"
-            >
-              <option value="idealo">idealo</option>
-              <option value="geizhals">Geizhals</option>
-              <option value="trovaprezzi">Trovaprezzi</option>
-            </select>
-          </label>
-
           <button
             type="button"
             class="rounded-md border px-2.5 py-1.5 text-xs font-medium transition"
@@ -1275,28 +1258,32 @@ watch(
             <span>Componenti principali (link esterni)</span>
             <span class="text-[10px] text-slate-500">Prezzi variabili</span>
           </div>
-          <ul class="space-y-1 text-xs">
+          <ul class="space-y-1.5 text-xs">
             <li
               v-for="item in linksA"
               :key="item.role"
-              class="flex items-center justify-between gap-2"
+              class="flex items-center justify-between gap-3"
             >
-              <span class="truncate text-slate-300">
+              <span class="min-w-0 truncate text-slate-300">
                 <span class="mr-1.5 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
                   {{ item.role }}
                 </span>
                 {{ item.label }}
               </span>
-              <a
-                :href="item.url"
-                target="_blank"
-                rel="noopener noreferrer nofollow"
-                referrerpolicy="no-referrer"
-                :title="item.query"
-                class="shrink-0 text-[11px] text-sky-400 hover:underline"
-              >
-                {{ item.isOverride ? `${item.sourceLabel ?? 'Ufficiale'} →` : 'Cerca →' }}
-              </a>
+              <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+                <a
+                  v-for="store in item.storeLinks"
+                  :key="`${item.role}-${store.aggregator}-${store.label}`"
+                  :href="store.url"
+                  target="_blank"
+                  rel="noopener noreferrer nofollow"
+                  referrerpolicy="no-referrer"
+                  :title="store.note || `${store.label}: ${item.query}`"
+                  class="rounded border border-slate-700/80 bg-slate-900/90 px-1.5 py-0.5 text-[11px] text-sky-400 hover:border-sky-500/60 hover:underline"
+                >
+                  {{ store.isOverride ? `${store.sourceLabel ?? 'Sito ufficiale'} →` : store.label }}
+                </a>
+              </div>
             </li>
           </ul>
         </div>
@@ -1435,28 +1422,32 @@ watch(
             <span>Componenti principali (link esterni)</span>
             <span class="text-[10px] text-slate-500">Prezzi variabili</span>
           </div>
-          <ul class="space-y-1 text-xs">
+          <ul class="space-y-1.5 text-xs">
             <li
               v-for="item in linksB"
               :key="item.role"
-              class="flex items-center justify-between gap-2"
+              class="flex items-center justify-between gap-3"
             >
-              <span class="truncate text-slate-300">
+              <span class="min-w-0 truncate text-slate-300">
                 <span class="mr-1.5 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
                   {{ item.role }}
                 </span>
                 {{ item.label }}
               </span>
-              <a
-                :href="item.url"
-                target="_blank"
-                rel="noopener noreferrer nofollow"
-                referrerpolicy="no-referrer"
-                :title="item.query"
-                class="shrink-0 text-[11px] text-amber-400 hover:underline"
-              >
-                {{ item.isOverride ? `${item.sourceLabel ?? 'Ufficiale'} →` : 'Cerca →' }}
-              </a>
+              <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+                <a
+                  v-for="store in item.storeLinks"
+                  :key="`${item.role}-${store.aggregator}-${store.label}`"
+                  :href="store.url"
+                  target="_blank"
+                  rel="noopener noreferrer nofollow"
+                  referrerpolicy="no-referrer"
+                  :title="store.note || `${store.label}: ${item.query}`"
+                  class="rounded border border-slate-700/80 bg-slate-900/90 px-1.5 py-0.5 text-[11px] text-amber-400 hover:border-amber-500/60 hover:underline"
+                >
+                  {{ store.isOverride ? `${store.sourceLabel ?? 'Sito ufficiale'} →` : store.label }}
+                </a>
+              </div>
             </li>
           </ul>
         </div>
