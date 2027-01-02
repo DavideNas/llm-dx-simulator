@@ -19,7 +19,23 @@ import {
 } from '~/utils/rigResolver'
 import { deriveTelemetryFromRig } from '~/utils/rigTelemetry'
 
-const presets = hardwarePresetsJson as HardwareProfile[]
+function isExcludedPreset(entry: HardwareProfile): boolean {
+  const hay = `${entry.id ?? ''} ${entry.name ?? ''}`.toLowerCase()
+  return hay.includes('proart')
+}
+
+function deduplicatePresets(entries: HardwareProfile[]): HardwareProfile[] {
+  const seen = new Set<string>()
+  const out: HardwareProfile[] = []
+  for (const entry of entries) {
+    if (!entry?.id || seen.has(entry.id) || isExcludedPreset(entry)) continue
+    seen.add(entry.id)
+    out.push(entry)
+  }
+  return out
+}
+
+const presets = deduplicatePresets(hardwarePresetsJson as HardwareProfile[])
 
 const selectedCpuId = ref(CPU_DOCS[0]?.id ?? '')
 const selectedRamProfileId = ref('')
@@ -64,7 +80,8 @@ watch(
       selectedRamMtPerSec.value = opts.defaultMtPerSec
     }
     if (!opts.capacitiesGb.includes(selectedRamCapacityGb.value)) {
-      selectedRamCapacityGb.value = Math.max(MIN_RAM_CAPACITY_GB, opts.defaultCapacityGb)
+      const candidate = opts.defaultCapacityGb > 0 ? opts.defaultCapacityGb : MIN_RAM_CAPACITY_GB
+      selectedRamCapacityGb.value = candidate
     }
   },
   { immediate: true }
@@ -102,6 +119,13 @@ const compatibility = computed(() => {
   }
 })
 
+function resolveEffectiveRamGb(value: number): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return value
+  }
+  return MIN_RAM_CAPACITY_GB
+}
+
 // --- Paste Your Rig ---
 const rigInput = ref(
   'ASUS ProArt P16 OLED AMD Ryzen AI 9 HX 370 32GB GeForce RTX 5070 Ti 1TB 16" 4K Touch Windows 11 Pro'
@@ -120,19 +144,21 @@ function analyzeRig() {
   const telemetry = deriveTelemetryFromRig(res)
   overrideVramGb.value = telemetry.vramGb
   overrideVramBw.value = telemetry.vramBandwidthGBs
-  overrideRamGb.value = Math.max(MIN_RAM_CAPACITY_GB, telemetry.ramGb)
+  overrideRamGb.value = resolveEffectiveRamGb(telemetry.ramGb)
   overrideRamBw.value = telemetry.ramBandwidthGBs
   overrideWatts.value = telemetry.estimatedWatts
 }
 
 async function saveAndSendToLane(lane: 'a' | 'b') {
-  if (!parsedRig.value) analyzeRig()
-  const base = parsedRig.value!
+  const base = parsedRig.value ?? parseAndResolveRig(rigInput.value)
+  parsedRig.value = base
+
+  const effectiveRamGb = resolveEffectiveRamGb(overrideRamGb.value)
 
   const baseProfile = buildHardwareProfileFromRig(base, {
     vramGb: overrideVramGb.value,
     vramBandwidthGBs: overrideVramBw.value,
-    ramGb: Math.max(MIN_RAM_CAPACITY_GB, overrideRamGb.value),
+    ramGb: effectiveRamGb,
     ramBandwidthGBs: overrideRamBw.value,
     tdpWatts: overrideWatts.value
   })
@@ -145,9 +171,50 @@ async function saveAndSendToLane(lane: 'a' | 'b') {
       rawInput: rigInput.value,
       cpuId: base.matchedCpu?.id,
       gpuId: base.matchedGpu?.id,
-      ramKitLabel: `${Math.max(MIN_RAM_CAPACITY_GB, overrideRamGb.value)}GB ${base.matchedRam?.memoryType ?? 'DDR5'}`,
+      ramKitLabel: `${effectiveRamGb}GB ${base.matchedRam?.memoryType ?? 'DDR5'}`,
       ddr5MtPerSec: base.matchedRam?.defaultMtPerSec ?? 5600,
       ramChannels: base.matchedCpu?.channelsMax ?? 2
+    }
+  }
+
+  const saved = saveAndPersistCustomPreset(record, { allowRenameCollision: true }).saved
+
+  await navigateTo({
+    path: '/',
+    query: { [lane]: saved.id }
+  })
+}
+
+async function saveBuilderAndSendToLane(lane: 'a' | 'b') {
+  const currentCpu = cpu.value
+  const currentProfile = activeRamProfile.value
+  const effectiveRamGb = resolveEffectiveRamGb(selectedRamCapacityGb.value)
+  const isUnified = Boolean(currentProfile?.unified || currentCpu?.topology === 'unified')
+  const mode = isUnified ? 'unified' : 'cpu-only'
+  const bw = compatibility.value.theoreticalBwGBs
+  const estWatts = Math.max(15, currentCpu?.tdpWatts ?? 65)
+
+  const profileName = `${currentCpu?.name ?? 'Custom CPU'} · ${effectiveRamGb}GB ${currentProfile?.memoryType ?? 'RAM'}`
+  const record: CustomPresetRecord = {
+    id: createPresetId(profileName),
+    name: profileName,
+    category: isUnified ? 'mini' : 'pc',
+    mode,
+    vramGb: isUnified ? effectiveRamGb : 0,
+    vramBandwidthGBs: isUnified ? bw : 0,
+    ramGb: effectiveRamGb,
+    ramBandwidthGBs: bw,
+    estimatedWatts: estWatts,
+    cpuId: currentCpu?.id ?? null,
+    gpuId: null,
+    ramId: currentProfile?.id ?? null,
+    mtPerSec: compatibility.value.effectiveMt,
+    isCustom: true,
+    components: {
+      cpu: currentCpu?.name,
+      gpu: isUnified ? 'Integrata / Unificata' : 'Nessuna (CPU/Edge)',
+      ramType: currentProfile?.memoryType ?? 'DDR5',
+      ramGb: effectiveRamGb
     }
   }
 
@@ -406,6 +473,23 @@ onMounted(() => {
             <div class="text-[11px] text-slate-400">Match multiplier</div>
             <div class="text-base font-semibold text-white">x{{ compatibility.matchMultiplier }}</div>
           </div>
+        </div>
+
+        <div class="flex flex-wrap gap-2">
+          <button
+            type="button"
+            class="rounded-md bg-sky-500/20 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/30"
+            @click="saveBuilderAndSendToLane('a')"
+          >
+            Salva & Invia a Lane A
+          </button>
+          <button
+            type="button"
+            class="rounded-md bg-amber-500/20 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/30"
+            @click="saveBuilderAndSendToLane('b')"
+          >
+            Salva & Invia a Lane B
+          </button>
         </div>
       </section>
     </main>

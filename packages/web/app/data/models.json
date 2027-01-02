@@ -76,6 +76,25 @@
     "taskProfiles": { "chat": "green", "coding": "yellow", "agent": "yellow" }
   },
   {
+    "id": "smollm2-1.7b-q4",
+    "name": "SmolLM2 1.7B (Q4_K_M)",
+    "vendor": "Altro",
+    "architecture": "dense",
+    "paramsB": 1.7,
+    "paramsActiveB": 1.7,
+    "quantization": "Q4_K_M",
+    "bits": 4,
+    "weightGb": 1.2,
+    "overheadFactor": 1.12,
+    "maxContextTokens": 32768,
+    "bandwidthEfficiency": 0.86,
+    "group": "Compatti (≤ 12B)",
+    "hint": "Caso limite Ultra-Edge · ~1.2 GB",
+    "tier": "micro",
+    "minContextRecommended": 8192,
+    "taskProfiles": { "chat": "green", "coding": "red", "agent": "red" }
+  },
+  {
     "id": "phi-4-mini-q4",
     "name": "Phi-4-mini (Q4_K_M)",
     "vendor": "Microsoft",
@@ -128,6 +147,44 @@
     "bandwidthEfficiency": 0.8,
     "group": "Compatti (≤ 12B)",
     "hint": "Quotidiano · ~5 GB",
+    "tier": "mini",
+    "minContextRecommended": 16384,
+    "taskProfiles": { "chat": "green", "coding": "yellow", "agent": "yellow" }
+  },
+  {
+    "id": "qwen3-8b-q8",
+    "name": "Qwen3 8B (Q8_0)",
+    "vendor": "Qwen",
+    "architecture": "dense",
+    "paramsB": 8,
+    "paramsActiveB": 8,
+    "quantization": "Q8_0",
+    "bits": 8,
+    "weightGb": 9.2,
+    "overheadFactor": 1.15,
+    "maxContextTokens": 32768,
+    "bandwidthEfficiency": 0.77,
+    "group": "Compatti (≤ 12B)",
+    "hint": "Alta precisione / BW test · ~9 GB",
+    "tier": "mini",
+    "minContextRecommended": 16384,
+    "taskProfiles": { "chat": "green", "coding": "yellow", "agent": "yellow" }
+  },
+  {
+    "id": "llama-3.1-8b-fp16",
+    "name": "Llama 3.1 8B (FP16)",
+    "vendor": "Meta",
+    "architecture": "dense",
+    "paramsB": 8,
+    "paramsActiveB": 8,
+    "quantization": "FP16",
+    "bits": 16,
+    "weightGb": 16.5,
+    "overheadFactor": 1.18,
+    "maxContextTokens": 131072,
+    "bandwidthEfficiency": 0.73,
+    "group": "Compatti (≤ 12B)",
+    "hint": "Caso limite FP16 · ~17 GB",
     "tier": "mini",
     "minContextRecommended": 16384,
     "taskProfiles": { "chat": "green", "coding": "yellow", "agent": "yellow" }
@@ -342,6 +399,44 @@
     "taskProfiles": { "chat": "yellow", "coding": "green", "agent": "green" }
   },
   {
+    "id": "qwen3-235b-a22b-q4",
+    "name": "Qwen3 235B-A22B (MoE Q4_K_M)",
+    "vendor": "Qwen",
+    "architecture": "moe",
+    "paramsB": 235,
+    "paramsActiveB": 22,
+    "quantization": "Q4_K_M",
+    "bits": 4,
+    "weightGb": 135.0,
+    "overheadFactor": 1.14,
+    "maxContextTokens": 131072,
+    "bandwidthEfficiency": 0.81,
+    "group": "Grandi / Offload (70B+)",
+    "hint": "Caso limite Offload MoE · ~135 GB",
+    "tier": "heavy",
+    "minContextRecommended": 65536,
+    "taskProfiles": { "chat": "green", "coding": "green", "agent": "green" }
+  },
+  {
+    "id": "deepseek-v3-671b-q4",
+    "name": "DeepSeek V3 671B-A37B (MoE Q4_K_M)",
+    "vendor": "Altro",
+    "architecture": "moe",
+    "paramsB": 671,
+    "paramsActiveB": 37,
+    "quantization": "Q4_K_M",
+    "bits": 4,
+    "weightGb": 385.0,
+    "overheadFactor": 1.12,
+    "maxContextTokens": 163840,
+    "bandwidthEfficiency": 0.8,
+    "group": "Grandi / Offload (70B+)",
+    "hint": "Caso limite OOM / Datacenter · ~385 GB",
+    "tier": "heavy",
+    "minContextRecommended": 65536,
+    "taskProfiles": { "chat": "yellow", "coding": "green", "agent": "green" }
+  },
+  {
     "id": "phi-4-reasoning-14b-q4",
     "name": "Phi-4 Reasoning 14B (Q4_K_M)",
     "vendor": "Microsoft",
@@ -439,6 +534,7 @@
   {
     "id": "inklink-2-mini-26b-q4",
     "name": "InkLink 2 Mini (26B)",
+    "vendor": "Altro",
     "group": "Video Lineup (2026)",
     "hint": "Bilanciato · ~16 GB",
     "architecture": "dense",
@@ -449,15 +545,12 @@
     "maxContextTokens": 131072,
     "minContextRecommended": 32768,
     "tier": "mid",
-    "taskProfiles": {
-      "chat": "green",
-      "coding": "green",
-      "agent": "yellow"
-    }
+    "taskProfiles": { "chat": "green", "coding": "green", "agent": "yellow" }
   },
   {
     "id": "qwen4-35b-q4",
     "name": "Qwen4 35B",
+    "vendor": "Qwen",
     "group": "Video Lineup (2026)",
     "hint": "Agenti / Coding · ~22 GB",
     "architecture": "dense",
@@ -468,15 +561,12 @@
     "maxContextTokens": 131072,
     "minContextRecommended": 32768,
     "tier": "mid",
-    "taskProfiles": {
-      "chat": "green",
-      "coding": "green",
-      "agent": "green"
-    }
+    "taskProfiles": { "chat": "green", "coding": "green", "agent": "green" }
   },
   {
     "id": "muse-glimmer-1-5-30b-q4",
     "name": "Muse Glimmer 1.5 (30B)",
+    "vendor": "Altro",
     "group": "Video Lineup (2026)",
     "hint": "Agenti / Coding · ~19 GB",
     "architecture": "dense",
@@ -487,15 +577,12 @@
     "maxContextTokens": 131072,
     "minContextRecommended": 32768,
     "tier": "mid",
-    "taskProfiles": {
-      "chat": "green",
-      "coding": "green",
-      "agent": "green"
-    }
+    "taskProfiles": { "chat": "green", "coding": "green", "agent": "green" }
   },
   {
     "id": "mistral-5-nano-95b-q4",
     "name": "Mistral 5 Nano (95B)",
+    "vendor": "Mistral",
     "group": "Video Lineup (2026)",
     "hint": "Agenti / Heavy · ~58 GB",
     "architecture": "dense",
@@ -506,15 +593,12 @@
     "maxContextTokens": 131072,
     "minContextRecommended": 65536,
     "tier": "heavy",
-    "taskProfiles": {
-      "chat": "green",
-      "coding": "green",
-      "agent": "green"
-    }
+    "taskProfiles": { "chat": "green", "coding": "green", "agent": "green" }
   },
   {
     "id": "nanobeige-4-3-3b-q4",
     "name": "Nanobeige 4.3 (3B)",
+    "vendor": "Altro",
     "group": "Video Lineup (2026)",
     "hint": "Edge / CPU · ~2 GB",
     "architecture": "dense",
@@ -525,15 +609,12 @@
     "maxContextTokens": 65536,
     "minContextRecommended": 16384,
     "tier": "micro",
-    "taskProfiles": {
-      "chat": "green",
-      "coding": "red",
-      "agent": "red"
-    }
+    "taskProfiles": { "chat": "green", "coding": "red", "agent": "red" }
   },
   {
     "id": "dory-2-0-4b-q4",
     "name": "Dory 2.0 (4B)",
+    "vendor": "Altro",
     "group": "Video Lineup (2026)",
     "hint": "Leggero / Edge · ~3 GB",
     "architecture": "dense",
@@ -543,15 +624,13 @@
     "overheadFactor": 1.15,
     "maxContextTokens": 65536,
     "minContextRecommended": 16384,
-    "taskProfiles": {
-      "chat": "green",
-      "coding": "yellow",
-      "agent": "red"
-    }
+    "tier": "micro",
+    "taskProfiles": { "chat": "green", "coding": "yellow", "agent": "red" }
   },
   {
     "id": "glm-5-4-754b-q4",
     "name": "GLM-5.4 (754B)",
+    "vendor": "Altro",
     "group": "Video Lineup (2026)",
     "hint": "Agenti / Ultra-heavy · ~420 GB",
     "architecture": "moe",
@@ -564,15 +643,12 @@
     "maxContextTokens": 131072,
     "minContextRecommended": 65536,
     "tier": "heavy",
-    "taskProfiles": {
-      "chat": "yellow",
-      "coding": "green",
-      "agent": "green"
-    }
+    "taskProfiles": { "chat": "yellow", "coding": "green", "agent": "green" }
   },
   {
     "id": "mistral-5-flash-422b-q4",
     "name": "Mistral 5 Flash (422B)",
+    "vendor": "Mistral",
     "group": "Video Lineup (2026)",
     "hint": "Agenti / Ultra-heavy · ~235 GB",
     "architecture": "moe",
@@ -585,10 +661,6 @@
     "maxContextTokens": 131072,
     "minContextRecommended": 65536,
     "tier": "heavy",
-    "taskProfiles": {
-      "chat": "yellow",
-      "coding": "green",
-      "agent": "green"
-    }
+    "taskProfiles": { "chat": "yellow", "coding": "green", "agent": "green" }
   }
 ]

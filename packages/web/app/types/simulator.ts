@@ -2,6 +2,10 @@ export type MemoryMode = 'dedicated' | 'hybrid-offload' | 'unified' | 'cpu-only'
 
 export type HardwareCategory = 'pc' | 'mac' | 'macbook' | 'laptop' | 'mini'
 
+export type HardwareFormFactor = 'desktop' | 'laptop' | 'mini' | 'appliance' | string
+
+export type HardwareEditableField = 'variantId' | 'estimatedWatts' | 'ramGb' | 'vramGb' | string
+
 export type ModelArchitecture = 'dense' | 'moe'
 
 export type ModelPrecisionBucket = 4 | 8 | 16
@@ -43,16 +47,42 @@ export interface HardwareComponentsMeta {
   ramGb?: number
 }
 
+export interface HardwareVariantSpec {
+  id: string
+  label: string
+  cpuId?: string | null
+  gpuId?: string | null
+  ramGb: number
+  vramGb: number
+  mtPerSec?: number
+  bandwidthGBs: number
+  estimatedWatts: number
+  hint?: string
+}
+
 export interface HardwareProfile {
   id: string
   name: string
   category?: HardwareCategory
+  formFactor?: HardwareFormFactor
   mode: MemoryMode
+  lockTopology?: boolean
+  lockParts?: boolean
+  editableFields?: HardwareEditableField[]
+  cpuId?: string | null
+  gpuId?: string | null
+  ramId?: string | null
+  mtPerSec?: number
   vramGb: number
   vramBandwidthGBs: number
   ramGb: number
   ramBandwidthGBs: number
   estimatedWatts: number
+  variants?: HardwareVariantSpec[]
+  activeVariantId?: string
+  hint?: string
+  note?: string
+  isCustom?: boolean
   dualGpu?: DualGpuConfig
   components?: HardwareComponentsMeta
 }

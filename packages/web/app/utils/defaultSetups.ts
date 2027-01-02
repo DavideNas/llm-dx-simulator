@@ -17,6 +17,7 @@ export interface PresetVariantDefinition {
   mtPerSec?: number
   bandwidthGBs?: number
   estimatedWatts?: number
+  hint?: string
 }
 
 export interface PresetHardwareEntry extends HardwareProfile {
@@ -30,6 +31,7 @@ export interface PresetHardwareEntry extends HardwareProfile {
   ramId?: string | null
   mtPerSec?: number
   variants?: PresetVariantDefinition[]
+  hint?: string
   note?: string
 }
 
@@ -68,6 +70,7 @@ export interface DefaultSetupDefinition {
   variants?: PresetVariantDefinition[]
   allowRamVariantSelection?: boolean
   ramCapacityOptions?: number[]
+  hint?: string
   note?: string
 }
 
@@ -82,6 +85,7 @@ export interface ResolvedDefaultSetup {
   variants: PresetVariantDefinition[]
   allowRamVariantSelection: boolean
   ramCapacityOptions: number[]
+  hint?: string
 }
 
 type CpuRecord = {
@@ -233,7 +237,7 @@ function matchRamProfile(entry: PresetHardwareEntry, category: RigCategory) {
   if (entry.mode === 'unified' || category === 'mac' || category === 'macbook' || category === 'mini') {
     const lpddr5x = RAMS.find(r => r.id === 'ram-lpddr5x-unified')
     const lpddr5 = RAMS.find(r => r.id === 'ram-lpddr5-unified')
-    const chosen = entry.id.startsWith('rpi-') ? (lpddr5 ?? lpddr5x) : (lpddr5x ?? lpddr5)
+    const chosen = isEdgeBoardPreset(entry) ? (lpddr5 ?? lpddr5x) : (lpddr5x ?? lpddr5)
     return {
       id: chosen?.id ?? '',
       mtPerSec: entry.mtPerSec ?? chosen?.defaultMtPerSec ?? 6400
@@ -289,9 +293,11 @@ export function getPresetsByCategory(category: RigCategory): CategoryDefaultPres
       const ramOptions = resolveRamOptions(preset, variants)
       const locked = Boolean(preset.lockTopology ?? preset.lockParts)
       const usesVariantSku = editableFields.includes('variantId') && variants.length > 0
+      const resolvedMode: MemoryMode =
+        isEdgeBoardPreset(preset) && !preset.mode ? 'cpu-only' : preset.mode
 
       return {
-        preset,
+        preset: { ...preset, mode: resolvedMode },
         category: cat,
         cpuId: matchCpuId(preset, cat),
         gpuId: matchGpuId(preset, cat),
@@ -361,9 +367,12 @@ export function applyPresetVariant(
   const ram = RAMS.find(r => r.id === (setup.definition.ramId ?? ''))
   const nextRamType = ram?.memoryType ?? setup.profile.components?.ramType ?? 'LPDDR5'
   const nextCpuName = cpu?.name ?? chosenVariant?.label ?? setup.cpuName
+  const presetHint = setup.definition.hint ?? setup.profile.hint ?? setup.hint
+  const resolvedHint = chosenVariant?.hint ?? presetHint
 
   return {
     ...setup,
+    hint: resolvedHint,
     cpuName: nextCpuName,
     gpuName: gpu?.name ?? (setup.definition.mode === 'cpu-only' ? 'Nessuna (CPU/Edge)' : setup.gpuName),
     definition: {
@@ -375,15 +384,18 @@ export function applyPresetVariant(
       vramGb: nextVramGb,
       vramBandwidthGBs: nextVramBw,
       ramBandwidthGBs: nextRamBw,
-      estimatedWatts: nextWatts
+      estimatedWatts: nextWatts,
+      hint: presetHint
     },
     profile: {
       ...setup.profile,
+      activeVariantId: chosenVariant?.id ?? setup.profile.activeVariantId,
       ramGb: nextRamGb,
       vramGb: nextVramGb,
       vramBandwidthGBs: nextVramBw,
       ramBandwidthGBs: nextRamBw,
       estimatedWatts: nextWatts,
+      hint: resolvedHint,
       components: {
         cpu: nextCpuName,
         gpu: gpu?.name ?? (setup.definition.mode === 'cpu-only' ? 'Nessuna (CPU/Edge)' : setup.profile.components?.gpu),
@@ -413,6 +425,7 @@ export function getDefaultSetupsByCategory(category?: RigCategory): ResolvedDefa
         Math.max(1, (cpu?.tdpWatts ?? 0) + (gpu?.tdpWatts ?? 0))
 
       const resolvedCpuName = resolveCpuDisplayName(item.preset, cpu)
+      const presetHint = item.preset.hint
 
       const profile: HardwareProfile = {
         ...item.preset,
@@ -425,6 +438,7 @@ export function getDefaultSetupsByCategory(category?: RigCategory): ResolvedDefa
         ramGb: item.ramGb,
         ramBandwidthGBs: item.preset.ramBandwidthGBs,
         estimatedWatts: resolvedWatts,
+        hint: presetHint,
         components: {
           cpu: resolvedCpuName,
           gpu:
@@ -456,6 +470,7 @@ export function getDefaultSetupsByCategory(category?: RigCategory): ResolvedDefa
         variants: item.variants,
         allowRamVariantSelection: item.allowRamVariantSelection,
         ramCapacityOptions: item.ramCapacityOptions,
+        hint: presetHint,
         note: item.preset.note
       }
 
@@ -469,7 +484,8 @@ export function getDefaultSetupsByCategory(category?: RigCategory): ResolvedDefa
         editableFields: item.editableFields,
         variants: item.variants,
         allowRamVariantSelection: item.allowRamVariantSelection,
-        ramCapacityOptions: item.ramCapacityOptions
+        ramCapacityOptions: item.ramCapacityOptions,
+        hint: presetHint
       }
     })
   )

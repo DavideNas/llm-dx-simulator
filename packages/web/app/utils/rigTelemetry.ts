@@ -29,6 +29,19 @@ function toFiniteNumber(value: unknown, fallback: number): number {
   return fallback
 }
 
+function isEdgeCpuOnlyRig(
+  parsed: ParsedRigResult,
+  manualMode: HardwareProfile['mode'] | undefined,
+  vramGb: number,
+  isUnified: boolean
+): boolean {
+  if (manualMode === 'cpu-only') return true
+  if (!isUnified && vramGb <= 0 && (parsed.category === 'mini' || /rpi|raspberry/i.test(parsed.raw))) {
+    return true
+  }
+  return false
+}
+
 export function deriveTelemetryFromRig(
   parsed: ParsedRigResult,
   options?: {
@@ -77,10 +90,25 @@ export function deriveTelemetryFromRig(
       ? 'db'
       : 'fallback'
 
-  // 2. RAM di sistema & Banda RAM
+  // 2. Modalità memoria (calcolata prima del clamp RAM per rispettare edge/cpu-only)
+  const mode: HardwareProfile['mode'] =
+    options?.manualMode ??
+    (isUnified
+      ? 'unified'
+      : vramGb === 0
+        ? 'cpu-only'
+        : parsed.isLaptop
+          ? 'hybrid-offload'
+          : 'dedicated')
+
+  const isEdgeCpuOnly = isEdgeCpuOnlyRig(parsed, options?.manualMode, vramGb, isUnified)
+  const minRamGb = isEdgeCpuOnly ? 1 : MIN_RAM_CAPACITY_GB
+  const defaultRamGb = isEdgeCpuOnly ? 4 : 32
+
+  // 3. RAM di sistema & Banda RAM
   const candidateRamGb =
-    options?.ramCapacityGb ?? parsed.ramGb ?? ram?.defaultCapacityGb ?? 32
-  const ramGb = Math.max(MIN_RAM_CAPACITY_GB, toFiniteNumber(candidateRamGb, 32))
+    options?.ramCapacityGb ?? parsed.ramGb ?? ram?.defaultCapacityGb ?? defaultRamGb
+  const ramGb = Math.max(minRamGb, toFiniteNumber(candidateRamGb, defaultRamGb))
 
   const ramSource: DerivedTelemetry['sources']['ram'] = ram
     ? 'db'
@@ -112,20 +140,9 @@ export function deriveTelemetryFromRig(
         ? 'db'
         : 'estimated'
 
-  // 3. Modalità memoria
-  const mode: HardwareProfile['mode'] =
-    options?.manualMode ??
-    (isUnified
-      ? 'unified'
-      : vramGb === 0
-        ? 'cpu-only'
-        : parsed.isLaptop
-          ? 'hybrid-offload'
-          : 'dedicated')
-
   // 4. Potenza (TDP) con sanitizzazione rigorosa
   const gpuFallbackWatts = isUnified ? 0 : vramGb > 0 ? 150 : 0
-  const cpuFallbackWatts = isUnified ? 140 : parsed.isLaptop ? 45 : 95
+  const cpuFallbackWatts = isEdgeCpuOnly ? 5 : isUnified ? 140 : parsed.isLaptop ? 45 : 95
 
   const hasDbGpuWatts =
     typeof gpu?.tdpWatts === 'number' && Number.isFinite(gpu.tdpWatts) && gpu.tdpWatts >= 0

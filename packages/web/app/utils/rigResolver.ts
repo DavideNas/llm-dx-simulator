@@ -60,7 +60,7 @@ function extractSystemRamGb(text: string, gpuVramGb?: number): number | undefine
 function inferCategory(cleaned: string, matchedCpu?: CpuDoc): RigCategory {
   if (/\bmacbook\b/i.test(cleaned)) return 'macbook'
   if (/\b(mac\s+(studio|mini|pro)|imac)\b/i.test(cleaned)) return 'mac'
-  if (/\b(mini\s*pc|minisforum|beelink|dgx\s+spark|gb10)\b/i.test(cleaned)) return 'mini'
+  if (/\b(mini\s*pc|minisforum|beelink|dgx\s+spark|gb10|raspberry|rpi)\b/i.test(cleaned)) return 'mini'
   if (/\b(laptop|notebook|p16|proart|zephyrus|thinkpad|rog)\b/i.test(cleaned)) return 'laptop'
   if (
     /\b(workstation|epyc|threadripper|rtx\s+pro|radeon\s+ai\s+pro|instinct\s+mi|mi300x|mi325x)\b/i.test(
@@ -196,25 +196,46 @@ export function buildHardwareProfileFromRig(
     : gpuLabel || parsed.raw.slice(0, 48) || 'Custom Rig'
 
   const label = dualGpu?.enabled ? `2x ${baseLabel}` : baseLabel
+  const category = overrides.category ?? parsed.category
+
+  const isEdgeCpuOnly =
+    category === 'mini' &&
+    overrides.vramGb <= 0 &&
+    !parsed.matchedGpu &&
+    !parsed.matchedCpu
 
   const isUnified =
-    parsed.matchedCpu?.topology === 'unified' ||
-    parsed.matchedRam?.unified ||
-    parsed.matchedGpu?.memoryType === 'UNIFIED' ||
-    parsed.matchedGpu?.unified
+    !isEdgeCpuOnly &&
+    (parsed.matchedCpu?.topology === 'unified' ||
+      parsed.matchedRam?.unified ||
+      parsed.matchedGpu?.memoryType === 'UNIFIED' ||
+      parsed.matchedGpu?.unified)
+
+  const rawRamGb =
+    typeof overrides.ramGb === 'number' && Number.isFinite(overrides.ramGb) && overrides.ramGb > 0
+      ? overrides.ramGb
+      : MIN_RAM_CAPACITY_GB
+
+  const safeRamGb = isEdgeCpuOnly
+    ? Math.max(1, rawRamGb)
+    : rawRamGb < MIN_RAM_CAPACITY_GB && category === 'mini'
+      ? Math.max(1, rawRamGb)
+      : Math.max(MIN_RAM_CAPACITY_GB, rawRamGb)
 
   return {
     id,
     name: label,
-    category: overrides.category ?? parsed.category,
-    mode: isUnified
-      ? 'unified'
-      : parsed.isLaptop
-        ? 'hybrid-offload'
-        : 'dedicated',
+    category,
+    mode: isEdgeCpuOnly
+      ? 'cpu-only'
+      : isUnified
+        ? 'unified'
+        : parsed.isLaptop
+          ? 'hybrid-offload'
+          : 'dedicated',
     vramGb: overrides.vramGb,
     vramBandwidthGBs: overrides.vramBandwidthGBs,
-    ramGb: Math.max(MIN_RAM_CAPACITY_GB, overrides.ramGb),
+    ramGb: safeRamGb,
     ramBandwidthGBs: overrides.ramBandwidthGBs,
     estimatedWatts: overrides.tdpWatts,
     dualGpu

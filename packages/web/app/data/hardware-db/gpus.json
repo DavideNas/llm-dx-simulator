@@ -307,7 +307,7 @@
     "id": "rtx-3080-ti-12gb",
     "vendor": "nvidia",
     "name": "NVIDIA GeForce RTX 3080 Ti 12GB",
-    "aliases": ["rtx 3080 ti", "3080 ti"],
+    "aliases": ["rtx 3080 ti", "3080 ti", "rtx 3080 ti desktop"],
     "categories": ["pc"],
     "vramGb": 12,
     "memoryType": "GDDR6X",

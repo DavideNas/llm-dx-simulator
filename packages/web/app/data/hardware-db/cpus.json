@@ -157,14 +157,7 @@
     "id": "ryzen-ai-max-plus-395",
     "vendor": "amd",
     "name": "AMD Ryzen AI Max+ 395",
-    "aliases": [
-      "ryzen ai max+ 395",
-      "ai max+ 395",
-      "strix halo",
-      "max+ 395",
-      "ryzen ai max 395",
-      "ai max 395"
-    ],
+    "aliases": ["ryzen ai max+ 395", "ai max+ 395", "strix halo", "max+ 395"],
     "categories": ["mini", "laptop"],
     "socket": "FP11",
     "cores": 16,
@@ -763,6 +756,7 @@
     "categories": ["laptop"],
     "socket": "BGA",
     "cores": 24,
+    "threads": 24,
     "topology": "discrete",
     "supportedMemoryTypes": ["DDR5"],
     "maxMemoryGb": 256,
@@ -773,8 +767,10 @@
     "pcieLanes": 20,
     "tdpWatts": 55,
     "maxTurboWatts": 160,
-    "memoryType": "DDR5-6400",
-    "ramBandwidthGBs": 102.4,
+    "meta": {
+      "memoryType": "DDR5-6400",
+      "ramBandwidthGBs": 102.4
+    },
     "isLaptop": true,
     "priceEur": null
   },
@@ -786,6 +782,7 @@
     "categories": ["laptop"],
     "socket": "BGA",
     "cores": 16,
+    "threads": 24,
     "topology": "discrete",
     "supportedMemoryTypes": ["DDR5", "LPDDR5X"],
     "maxMemoryGb": 128,
@@ -796,8 +793,10 @@
     "pcieLanes": 20,
     "tdpWatts": 28,
     "maxTurboWatts": 115,
-    "memoryType": "LPDDR5x-8400 / DDR5-6400",
-    "ramBandwidthGBs": 134.4,
+    "meta": {
+      "memoryType": "LPDDR5x-8400 / DDR5-6400",
+      "ramBandwidthGBs": 134.4
+    },
     "isLaptop": true,
     "priceEur": null
   },
@@ -809,6 +808,7 @@
     "categories": ["laptop"],
     "socket": "FP8",
     "cores": 8,
+    "threads": 16,
     "topology": "discrete",
     "supportedMemoryTypes": ["DDR5", "LPDDR5X"],
     "maxMemoryGb": 256,
@@ -819,8 +819,10 @@
     "pcieLanes": 20,
     "tdpWatts": 45,
     "maxTurboWatts": 54,
-    "memoryType": "LPDDR5x-7500 / DDR5-5600",
-    "ramBandwidthGBs": 120.0,
+    "meta": {
+      "memoryType": "LPDDR5x-7500 / DDR5-5600",
+      "ramBandwidthGBs": 120.0
+    },
     "isLaptop": true,
     "priceEur": null
   },
@@ -832,6 +834,7 @@
     "categories": ["laptop"],
     "socket": "BGA",
     "cores": 24,
+    "threads": 24,
     "topology": "discrete",
     "supportedMemoryTypes": ["DDR5"],
     "maxMemoryGb": 256,
@@ -843,8 +846,10 @@
     "tdpWatts": 55,
     "minAssuredWatts": 45,
     "maxTurboWatts": 160,
-    "memoryType": "DDR5-6400",
-    "ramBandwidthGBs": 102.4,
+    "meta": {
+      "memoryType": "DDR5-6400",
+      "ramBandwidthGBs": 102.4
+    },
     "isLaptop": true,
     "priceEur": null
   },

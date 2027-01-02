@@ -81,12 +81,15 @@ export function useInferenceMath() {
     const modelBwEfficiency = clamp(finiteOr(model.bandwidthEfficiency, 0.8, 0.1), 0.1, 1.2)
 
     const isCustomRig = Boolean((hardware as HardwareProfile & { isCustom?: boolean }).isCustom)
-    const minRamGb = isCustomRig ? MIN_RAM_CAPACITY_GB : 1
+    const isEdgeOrCpuOnly =
+      hardware.mode === 'cpu-only' ||
+      (hardware.category === 'mini' && /rpi|raspberry/i.test(`${hardware.id ?? ''} ${hardware.name ?? ''}`))
+    const minRamGb = isCustomRig && !isEdgeOrCpuOnly ? MIN_RAM_CAPACITY_GB : 1
 
     const vramGb = finiteOr(hardware.vramGb, 0, 0)
     const ramGb = Math.max(
       minRamGb,
-      finiteOr(hardware.ramGb, isCustomRig ? 32 : 4, minRamGb)
+      finiteOr(hardware.ramGb, isCustomRig && !isEdgeOrCpuOnly ? 32 : 4, minRamGb)
     )
     const vramBandwidthGBs = finiteOr(hardware.vramBandwidthGBs, 0, 0)
     const ramBandwidthGBs = Math.max(1, finiteOr(hardware.ramBandwidthGBs, 64, 1))

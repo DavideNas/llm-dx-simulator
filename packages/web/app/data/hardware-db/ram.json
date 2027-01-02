@@ -52,7 +52,7 @@
   {
     "id": "ram-lpddr4x-edge",
     "name": "LPDDR4X (Edge)",
-    "memoryType": "LPDDR5",
+    "memoryType": "LPDDR4X",
     "categories": ["mini"],
     "unified": true,
     "mtPerSecOptions": [4267],

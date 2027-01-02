@@ -17,6 +17,7 @@
     "vramBandwidthGBs": 273,
     "ramBandwidthGBs": 273,
     "estimatedWatts": 140,
+    "hint": "128 GB Unified · 273 GB/s · Fixed SKU",
     "note": "SoC unificato NVIDIA GB10 con banda ~273 GB/s; configurazione bloccata."
   },
   {
@@ -37,6 +38,7 @@
     "vramBandwidthGBs": 273,
     "ramBandwidthGBs": 273,
     "estimatedWatts": 140,
+    "hint": "64/128 GB Unified · 273 GB/s · Multi-SKU",
     "variants": [
       {
         "id": "gx10-64gb",
@@ -47,7 +49,8 @@
         "vramGb": 64,
         "mtPerSec": 8533,
         "bandwidthGBs": 273,
-        "estimatedWatts": 130
+        "estimatedWatts": 130,
+        "hint": "64 GB · 130 W"
       },
       {
         "id": "gx10-128gb",
@@ -58,7 +61,8 @@
         "vramGb": 128,
         "mtPerSec": 8533,
         "bandwidthGBs": 273,
-        "estimatedWatts": 140
+        "estimatedWatts": 140,
+        "hint": "128 GB · 140 W"
       }
     ],
     "note": "Desktop AI supercomputer ASUS su NVIDIA GB10 (64/128 GB LPDDR5X unificata, ~273 GB/s)."
@@ -81,6 +85,7 @@
     "vramBandwidthGBs": 273,
     "ramBandwidthGBs": 273,
     "estimatedWatts": 140,
+    "hint": "128 GB Unified · 273 GB/s · Fixed SKU",
     "note": "Mini PC AI Dell Pro Max con NVIDIA GB10 e 128 GB LPDDR5x unificata (~273 GB/s)."
   },
   {
@@ -101,6 +106,7 @@
     "vramBandwidthGBs": 896,
     "ramBandwidthGBs": 89.6,
     "estimatedWatts": 230,
+    "hint": "24 GB VRAM + 96 GB RAM · Hybrid Offload",
     "note": "Core Ultra 9 275HX + RTX 5090 Laptop (24 GB GDDR7, ~896 GB/s) + 96 GB DDR5-5600; carico combinato ~230 W."
   },
   {
@@ -121,6 +127,7 @@
     "vramBandwidthGBs": 256,
     "ramBandwidthGBs": 256,
     "estimatedWatts": 120,
+    "hint": "64/128 GB Unified · 256 GB/s · Strix Halo",
     "variants": [
       {
         "id": "strix-halo-64",
@@ -131,7 +138,8 @@
         "vramGb": 64,
         "mtPerSec": 8000,
         "bandwidthGBs": 256,
-        "estimatedWatts": 110
+        "estimatedWatts": 110,
+        "hint": "64 GB · 110 W"
       },
       {
         "id": "strix-halo-128",
@@ -142,7 +150,8 @@
         "vramGb": 128,
         "mtPerSec": 8000,
         "bandwidthGBs": 256,
-        "estimatedWatts": 120
+        "estimatedWatts": 120,
+        "hint": "128 GB · 120 W"
       }
     ],
     "note": "Mini PC AMD Strix Halo con memoria unificata e varianti SKU 64/128 GB."
@@ -165,6 +174,7 @@
     "vramBandwidthGBs": 256,
     "ramBandwidthGBs": 256,
     "estimatedWatts": 120,
+    "hint": "64/128 GB Unified · 256 GB/s · Multi-SKU",
     "variants": [
       {
         "id": "gb-max-plus-395-128",
@@ -175,7 +185,8 @@
         "vramGb": 128,
         "mtPerSec": 8000,
         "bandwidthGBs": 256,
-        "estimatedWatts": 120
+        "estimatedWatts": 120,
+        "hint": "Max+ 395 · 128 GB"
       },
       {
         "id": "gb-max-390-64",
@@ -186,10 +197,58 @@
         "vramGb": 64,
         "mtPerSec": 8000,
         "bandwidthGBs": 256,
-        "estimatedWatts": 95
+        "estimatedWatts": 95,
+        "hint": "Max 390 · 64 GB"
       }
     ],
     "note": "Chassis Mini PC con varianti CPU/RAM compatibili bloccate allo SKU."
+  },
+  {
+    "id": "rpi-4-8gb-default",
+    "name": "Raspberry Pi 4 (Edge)",
+    "category": "mini",
+    "formFactor": "appliance",
+    "mode": "cpu-only",
+    "lockTopology": true,
+    "lockParts": true,
+    "editableFields": ["variantId"],
+    "cpuId": "bcm2711-cortex-a72",
+    "gpuId": null,
+    "ramId": "ram-lpddr4-edge",
+    "ramGb": 8,
+    "mtPerSec": 3200,
+    "vramGb": 0,
+    "vramBandwidthGBs": 0,
+    "ramBandwidthGBs": 12.8,
+    "estimatedWatts": 7,
+    "hint": "4/8 GB CPU-Only · 12.8 GB/s · Edge legacy",
+    "variants": [
+      {
+        "id": "rpi4-4gb",
+        "label": "SKU 4 GB LPDDR4",
+        "cpuId": "bcm2711-cortex-a72",
+        "gpuId": null,
+        "ramGb": 4,
+        "vramGb": 0,
+        "mtPerSec": 3200,
+        "bandwidthGBs": 12.8,
+        "estimatedWatts": 5,
+        "hint": "4 GB · 5 W"
+      },
+      {
+        "id": "rpi4-8gb",
+        "label": "SKU 8 GB LPDDR4",
+        "cpuId": "bcm2711-cortex-a72",
+        "gpuId": null,
+        "ramGb": 8,
+        "vramGb": 0,
+        "mtPerSec": 3200,
+        "bandwidthGBs": 12.8,
+        "estimatedWatts": 7,
+        "hint": "8 GB · 7 W"
+      }
+    ],
+    "note": "Profilo edge legacy per test locali: cambio capacità solo tramite Variante SKU (4/8 GB LPDDR4-3200)."
   },
   {
     "id": "rpi-5-16gb-default",
@@ -209,6 +268,7 @@
     "vramBandwidthGBs": 0,
     "ramBandwidthGBs": 17,
     "estimatedWatts": 12,
+    "hint": "4/8/16 GB CPU-Only · 17 GB/s · Edge",
     "variants": [
       {
         "id": "rpi5-4gb",
@@ -219,7 +279,8 @@
         "vramGb": 0,
         "mtPerSec": 4267,
         "bandwidthGBs": 17,
-        "estimatedWatts": 8
+        "estimatedWatts": 8,
+        "hint": "4 GB · 8 W"
       },
       {
         "id": "rpi5-8gb",
@@ -230,7 +291,8 @@
         "vramGb": 0,
         "mtPerSec": 4267,
         "bandwidthGBs": 17,
-        "estimatedWatts": 10
+        "estimatedWatts": 10,
+        "hint": "8 GB · 10 W"
       },
       {
         "id": "rpi5-16gb",
@@ -241,7 +303,8 @@
         "vramGb": 0,
         "mtPerSec": 4267,
         "bandwidthGBs": 17,
-        "estimatedWatts": 12
+        "estimatedWatts": 12,
+        "hint": "16 GB · 12 W"
       }
     ],
     "note": "Profilo edge/router: cambio capacità solo tramite Variante SKU (4/8/16 GB)."
@@ -264,6 +327,7 @@
     "vramBandwidthGBs": 102,
     "ramBandwidthGBs": 102,
     "estimatedWatts": 25,
+    "hint": "8 GB Unified · 102 GB/s · Edge AI",
     "variants": [
       {
         "id": "orin-nano-super-8gb",
@@ -274,7 +338,8 @@
         "vramGb": 8,
         "mtPerSec": 6400,
         "bandwidthGBs": 102,
-        "estimatedWatts": 25
+        "estimatedWatts": 25,
+        "hint": "8 GB · 25 W"
       }
     ],
     "note": "Edge AI entry-level (8 GB LPDDR5 unificata, 102 GB/s in modalità Super, 7–25 W)."
@@ -297,6 +362,7 @@
     "vramBandwidthGBs": 204.8,
     "ramBandwidthGBs": 204.8,
     "estimatedWatts": 60,
+    "hint": "32/64 GB Unified · 204.8 GB/s · Edge/Robotics",
     "variants": [
       {
         "id": "agx-orin-32",
@@ -307,7 +373,8 @@
         "vramGb": 32,
         "mtPerSec": 6400,
         "bandwidthGBs": 204.8,
-        "estimatedWatts": 40
+        "estimatedWatts": 40,
+        "hint": "32 GB · 40 W"
       },
       {
         "id": "agx-orin-64",
@@ -318,7 +385,8 @@
         "vramGb": 64,
         "mtPerSec": 6400,
         "bandwidthGBs": 204.8,
-        "estimatedWatts": 60
+        "estimatedWatts": 60,
+        "hint": "64 GB · 60 W"
       }
     ],
     "note": "Modulo edge/robotica Ampere con memoria unificata 32/64 GB e banda ~204.8 GB/s."
@@ -341,6 +409,7 @@
     "vramBandwidthGBs": 273,
     "ramBandwidthGBs": 273,
     "estimatedWatts": 130,
+    "hint": "64/128 GB Unified · 273 GB/s · Blackwell",
     "variants": [
       {
         "id": "thor-t4000-64",
@@ -351,7 +420,8 @@
         "vramGb": 64,
         "mtPerSec": 8533,
         "bandwidthGBs": 273,
-        "estimatedWatts": 70
+        "estimatedWatts": 70,
+        "hint": "T4000 · 64 GB · 70 W"
       },
       {
         "id": "thor-t5000-128",
@@ -362,7 +432,8 @@
         "vramGb": 128,
         "mtPerSec": 8533,
         "bandwidthGBs": 273,
-        "estimatedWatts": 130
+        "estimatedWatts": 130,
+        "hint": "T5000 · 128 GB · 130 W"
       }
     ],
     "note": "Serie Jetson Thor (Blackwell) con 273 GB/s di banda unificata e varianti 64/128 GB."

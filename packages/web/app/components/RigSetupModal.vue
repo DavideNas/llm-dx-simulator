@@ -225,6 +225,17 @@ const activePresetVariant = computed<PresetVariantDefinition | undefined>(() =>
   presetVariants.value.find(v => v.id === selectedVariantId.value)
 )
 
+const activePresetHint = computed<string | undefined>(() => {
+  const item = activeDefaultSetup.value
+  if (!item) return undefined
+  return (
+    activePresetVariant.value?.hint ??
+    item.hint ??
+    item.definition.hint ??
+    item.profile.hint
+  )
+})
+
 const isVariantRamLocked = computed<boolean>(
   () => isPartsLocked.value && canEditVariant.value && Boolean(activePresetVariant.value)
 )
@@ -241,7 +252,7 @@ const isRamLocked = computed<boolean>(() => {
 })
 
 const minRamCapacity = computed<number>(() =>
-  allowEdgeRamSelection.value ? 1 : MIN_RAM_CAPACITY_GB
+  allowEdgeRamSelection.value || activeCategory.value === 'mini' ? 1 : MIN_RAM_CAPACITY_GB
 )
 
 const activeDefaultCpuLabel = computed(() => {
@@ -660,7 +671,7 @@ function syncFromResult(
     ? computeDualGpuVramBandwidth(gpu1, activeSecondaryGpu, telemetry.vramBandwidthGBs)
     : sanitizeNumber(gpu1?.bandwidthGBs, telemetry.vramBandwidthGBs, 0)
 
-  const resolvedRamGb = allowEdgeRamSelection.value
+  const resolvedRamGb = allowEdgeRamSelection.value || activeCategory.value === 'mini'
     ? Math.max(1, sanitizeNumber(ramCapacityGb.value, ramGb.value, 1))
     : isPartsLocked.value
       ? Math.max(1, ramGb.value)
@@ -823,14 +834,43 @@ function hydrateFromPreset(preset: CustomPresetRecord) {
         preset.mode === 'cpu-only' &&
         /raspberry|rpi/i.test(preset.name))
   )
+
+  let activeVariantDef: PresetVariantDefinition | undefined
+
   if (matchedDefault) {
     selectedDefaultSetupId.value = matchedDefault.definition.id
     isPartsLocked.value = matchedDefault.locked
     editableFields.value = matchedDefault.editableFields
     presetVariants.value = matchedDefault.variants
-    selectedVariantId.value = matchedDefault.variants[0]?.id ?? ''
+    const restoredVariantId =
+      preset.activeVariantId && matchedDefault.variants.some(v => v.id === preset.activeVariantId)
+        ? preset.activeVariantId
+        : matchedDefault.variants[0]?.id ?? ''
+    selectedVariantId.value = restoredVariantId
     allowEdgeRamSelection.value = matchedDefault.allowRamVariantSelection
     edgeRamCapacityOptions.value = matchedDefault.ramCapacityOptions
+
+    const resolvedVariant = restoredVariantId
+      ? applyPresetVariant(matchedDefault, { variantId: restoredVariantId })
+      : matchedDefault
+    activeVariantDef = resolvedVariant.variants.find(v => v.id === restoredVariantId)
+
+    if (activeVariantDef) {
+      ramCapacityGb.value = Math.max(1, activeVariantDef.ramGb)
+      ramGb.value = ramCapacityGb.value
+      if (activeVariantDef.mtPerSec) {
+        ramMtPerSec.value = activeVariantDef.mtPerSec
+        ddr5MtPerSec.value = activeVariantDef.mtPerSec
+      }
+      if (typeof activeVariantDef.watts === 'number' && activeVariantDef.watts > 0) {
+        estimatedWatts.value = Math.round(activeVariantDef.watts)
+      }
+      ramBandwidthGBs.value = sanitizeNumber(
+        resolvedVariant.profile.ramBandwidthGBs,
+        ramBandwidthGBs.value,
+        1
+      )
+    }
   }
 
   const savedSecondaryId = preset.dualGpu?.secondaryGpuId ?? d?.secondaryGpuId ?? ''
@@ -838,10 +878,12 @@ function hydrateFromPreset(preset: CustomPresetRecord) {
   dualGpuEnabled.value = wantsDualGpu && Boolean(savedSecondaryId)
   selectedSecondaryGpuId.value = dualGpuEnabled.value ? savedSecondaryId : ''
 
-  ramCapacityGb.value = Math.max(1, sanitizeNumber(d?.ramCapacityGb, ramGb.value, 1))
+  if (!activeVariantDef) {
+    ramCapacityGb.value = Math.max(1, sanitizeNumber(d?.ramCapacityGb, ramGb.value, 1))
+    ddr5MtPerSec.value = sanitizeNumber(d?.ddr5MtPerSec, 5600, 800)
+    ramMtPerSec.value = ddr5MtPerSec.value
+  }
   ramKitLabel.value = d?.ramKitLabel ?? `${ramCapacityGb.value}GB DDR5`
-  ddr5MtPerSec.value = sanitizeNumber(d?.ddr5MtPerSec, 5600, 800)
-  ramMtPerSec.value = ddr5MtPerSec.value
   ramChannels.value = sanitizeNumber(d?.ramChannels, 2, 1)
 
   const matchedRam =
@@ -1073,10 +1115,17 @@ function buildRecord(targetId: string): CustomPresetRecord {
     ? sanitizeNumber(vramBandwidthGBs.value, computedVramBw, 0)
     : computedVramBw
 
-  const minRam = allowEdgeRamSelection.value || isPartsLocked.value ? 1 : MIN_RAM_CAPACITY_GB
+  const minRam = allowEdgeRamSelection.value || isPartsLocked.value || activeCategory.value === 'mini'
+    ? 1
+    : MIN_RAM_CAPACITY_GB
+  const variantRamGb = isVariantRamLocked.value ? activePresetVariant.value?.ramGb : undefined
   const safeRamGb = Math.max(
     minRam,
-    sanitizeNumber(ramCapacityGb.value || ramGb.value, fallbackTelemetry.ramGb, minRam)
+    sanitizeNumber(
+      variantRamGb ?? (ramCapacityGb.value || ramGb.value),
+      fallbackTelemetry.ramGb,
+      minRam
+    )
   )
   const safeRamBw =
     mode.value === 'unified'
@@ -1113,6 +1162,8 @@ function buildRecord(targetId: string): CustomPresetRecord {
     name: cleanName,
     category: activeCategory.value,
     mode: mode.value,
+    activeVariantId: selectedVariantId.value || undefined,
+    hint: activePresetHint.value ?? defaultEntry?.profile.hint,
     dualGpu: builtProfile.dualGpu,
     isCustom: true,
     components: {
@@ -1247,16 +1298,18 @@ watch(
       selectedCpuId.value = draft.draft.cpuId ?? ''
       selectedGpuId.value = draft.draft.gpuId ?? ''
       const matchedCpu = CPU_DOCS.find(c => c.id === selectedCpuId.value)
-      activeCategory.value = draft.draft.category ?? draft.category ?? inferCategoryFromCpu(matchedCpu)
+      const draftCategory = draft.draft.category ?? draft.category ?? inferCategoryFromCpu(matchedCpu)
+      activeCategory.value = draftCategory
 
       const savedSecondaryId = draft.draft.secondaryGpuId ?? ''
       const wantsDualGpu = Boolean(draft.draft.dualGpuEnabled)
       dualGpuEnabled.value = wantsDualGpu && Boolean(savedSecondaryId)
       selectedSecondaryGpuId.value = dualGpuEnabled.value ? savedSecondaryId : ''
 
+      const draftMinRam = draftCategory === 'mini' || draft.mode === 'cpu-only' ? 1 : MIN_RAM_CAPACITY_GB
       ramCapacityGb.value = Math.max(
-        MIN_RAM_CAPACITY_GB,
-        sanitizeNumber(draft.draft.ramCapacityGb, 32, MIN_RAM_CAPACITY_GB)
+        draftMinRam,
+        sanitizeNumber(draft.draft.ramCapacityGb, 32, draftMinRam)
       )
       ramKitLabel.value = draft.draft.ramKitLabel ?? `${ramCapacityGb.value}GB DDR5`
       ddr5MtPerSec.value = sanitizeNumber(draft.draft.ddr5MtPerSec, 5600, 800)
@@ -1380,14 +1433,22 @@ watch(
               @change="applyDefaultSetup(selectedDefaultSetupId, selectedVariantId)"
             >
               <option v-for="v in presetVariants" :key="v.id" :value="v.id">
-                {{ v.label }}
+                {{ v.hint ? `${v.label} — ${v.hint}` : v.label }}
               </option>
             </select>
           </div>
 
-          <p v-if="activeDefaultSetup?.definition.note" class="mt-1.5 text-[11px] text-slate-400">
-            {{ activeDefaultSetup.definition.note }}
-          </p>
+          <div
+            v-if="activePresetHint || activeDefaultSetup?.definition.note"
+            class="mt-1.5 space-y-1 text-[11px]"
+          >
+            <p v-if="activePresetHint" class="text-sky-300/90">
+              SKU attivo: {{ activePresetHint }}
+            </p>
+            <p v-if="activeDefaultSetup?.definition.note" class="text-slate-400">
+              {{ activeDefaultSetup.definition.note }}
+            </p>
+          </div>
         </div>
 
         <div class="mt-3">

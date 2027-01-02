@@ -10,16 +10,17 @@ import {
 } from '~/data/workflowPresets'
 import { useInferenceMath } from '~/composables/useInferenceMath'
 import { useTokenStreamer } from '~/composables/useTokenStreamer'
+import { useDualLaneModelSelection } from '~/composables/useModelSelection'
 import RigSetupModal from '~/components/RigSetupModal.vue'
 import WorkflowLaneView from '~/components/WorkflowLaneView.vue'
 import { simulateWorkflowForLane } from '~/utils/workflowSim'
 import {
   evaluateModelTaskFit,
-  sortModelsByTaskFit,
   type FitBadge,
   type ModelTaskFitInput,
   type TaskType
 } from '~/utils/modelTaskFit'
+import type { CatalogModelLike, ModelTierFilter } from '~/utils/modelFitGate'
 
 import hardwarePresetsJson from '~/data/hardwarePresets.json'
 import type { HardwareProfile } from '~/types/simulator'
@@ -37,13 +38,17 @@ import {
 } from '~/utils/psuPower'
 import { getHardwareComponentLinks, isAllowedPriceUrl } from '~/utils/priceLinks'
 
-type ModelPresetWithFit = (typeof modelPresets)[number] & ModelTaskFitInput
+type ModelPresetWithFit = (typeof modelPresets)[number] & ModelTaskFitInput & CatalogModelLike
 
 const route = useRoute()
 const router = useRouter()
 
 const basePresets = hardwarePresetsJson as PresetHardwareEntry[]
 const jsonPresetIds = new Set(basePresets.map(p => p.id))
+
+function sanitizeCustomPresets(raw: CustomPresetRecord[]): CustomPresetRecord[] {
+  return raw.filter(item => item && item.isCustom === true && !jsonPresetIds.has(item.id))
+}
 
 const customPresets = ref<CustomPresetRecord[]>([])
 const isHydrated = ref(false)
@@ -64,17 +69,6 @@ const fallbackHardware: CustomPresetRecord = {
   ramBandwidthGBs: 89.6,
   estimatedWatts: 250
 }
-
-const ALLOWED_PRICE_HOSTS = new Set([
-  'www.idealo.it',
-  'idealo.it',
-  'geizhals.de',
-  'www.geizhals.de',
-  'www.trovaprezzi.it',
-  'trovaprezzi.it',
-  'www.olares.com',
-  'olares.com'
-])
 
 function safeExternalUrl(rawUrl: string | undefined): string {
   if (!rawUrl || !isAllowedPriceUrl(rawUrl)) return '#top'
@@ -160,6 +154,14 @@ const FIT_BADGE_STYLES: Record<FitBadge, { label: string; classes: string; dot: 
     dot: '■'
   }
 }
+
+const TIER_FILTER_OPTIONS: Array<{ value: ModelTierFilter; label: string }> = [
+  { value: 'all', label: 'Tutte le taglie' },
+  { value: 'micro', label: 'Micro' },
+  { value: 'mini', label: 'Mini' },
+  { value: 'mid', label: 'Mid' },
+  { value: 'heavy', label: 'Heavy' }
+]
 
 const BASE_CONTEXT_OPTIONS = [4096, 16384, 32768, 65536, 128000, 262144]
 const REPLAY_SPEED_OPTIONS = [10, 12, 15] as const
@@ -423,20 +425,127 @@ const hwBId = ref<string>(
     : selectableHardwarePresets.value[1]?.id ?? initialFallbackId
 )
 
-const modelId = ref<string>(
-  typeof route.query.model === 'string' && modelPresets.some(m => m.id === route.query.model)
-    ? route.query.model
-    : modelPresets[0].id
-)
-
 const catalogModels = modelPresets as ModelPresetWithFit[]
 
-const activeModel = computed<ModelPresetWithFit>(
-  () => catalogModels.find(m => m.id === modelId.value) ?? catalogModels[0]
+const vendorOptions = computed<string[]>(() => {
+  const set = new Set<string>()
+  for (const m of catalogModels) {
+    set.add(m.vendor ?? 'Altro')
+  }
+  return ['all', ...Array.from(set)]
+})
+
+const initialModelId =
+  typeof route.query.model === 'string' && catalogModels.some(m => m.id === route.query.model)
+    ? route.query.model
+    : catalogModels[0].id
+
+const hwA = computed<CustomPresetRecord>(
+  () => allHardwarePresets.value.find(h => h.id === hwAId.value) ?? selectableHardwarePresets.value[0] ?? fallbackHardware
+)
+const hwB = computed<CustomPresetRecord>(
+  () => allHardwarePresets.value.find(h => h.id === hwBId.value) ?? selectableHardwarePresets.value[0] ?? fallbackHardware
 )
 
+function clampContextToModel(value: number, maxCtx: number): number {
+  const safe = Number.isFinite(value) ? Math.max(1024, value) : 16384
+  return Math.min(safe, maxCtx)
+}
+
+const contextTokens = ref<number>(
+  typeof route.query.ctx === 'string' && !Number.isNaN(Number(route.query.ctx))
+    ? clampContextToModel(Number(route.query.ctx), 128000)
+    : 16384
+)
+
+const {
+  selectedModelId,
+  selectedModel,
+  vendorFilter,
+  tierFilter,
+  matchEnabled,
+  overrideIds,
+  ignoreVendorFilter,
+  candidateTierFilter,
+  laneA,
+  laneB
+} = useDualLaneModelSelection({
+  models: catalogModels,
+  initialModelId,
+  hardwareA: hwA,
+  hardwareB: hwB,
+  task: derivedTaskType,
+  contextTokens
+})
+
+const activeModelA = computed<ModelPresetWithFit>(
+  () => (laneA.effectiveModel.value as ModelPresetWithFit) ?? catalogModels[0]
+)
+const activeModelB = computed<ModelPresetWithFit>(
+  () => (laneB.effectiveModel.value as ModelPresetWithFit) ?? catalogModels[0]
+)
+
+const vendorCountsForTier = computed(() => {
+  const counts = new Map<string, number>()
+  for (const m of catalogModels) {
+    if (tierFilter.value !== 'all' && m.tier !== tierFilter.value) continue
+    const vendor = m.vendor ?? 'Altro'
+    counts.set(vendor, (counts.get(vendor) ?? 0) + 1)
+  }
+  return counts
+})
+
+const tierCountsForVendor = computed(() => {
+  const counts = new Map<ModelTierFilter, number>()
+  for (const m of catalogModels) {
+    if (vendorFilter.value !== 'all' && (m.vendor ?? 'Altro') !== vendorFilter.value) continue
+    if (m.tier) counts.set(m.tier, (counts.get(m.tier) ?? 0) + 1)
+  }
+  return counts
+})
+
+const filteredModelsForPicker = computed<ModelPresetWithFit[]>(() =>
+  catalogModels.filter(m => {
+    const vendorOk =
+      vendorFilter.value === 'all' || (m.vendor ?? 'Altro') === vendorFilter.value
+    const tierOk = tierFilter.value === 'all' || m.tier === tierFilter.value
+    return vendorOk && tierOk
+  })
+)
+
+const filteredModelIds = computed<string[]>(() =>
+  filteredModelsForPicker.value.map(m => m.id)
+)
+
+const groupedPickerModels = computed(() => {
+  const byGroup = new Map<string, ModelPresetWithFit[]>()
+  for (const group of modelGroups) {
+    byGroup.set(group, [])
+  }
+  for (const m of filteredModelsForPicker.value) {
+    const groupName = m.group ?? 'Preset storici'
+    if (!byGroup.has(groupName)) byGroup.set(groupName, [])
+    byGroup.get(groupName)!.push(m)
+  }
+  return Array.from(byGroup.entries())
+    .map(([group, items]) => ({ group, items }))
+    .filter(entry => entry.items.length > 0)
+})
+
+function resetModelFilters() {
+  vendorFilter.value = 'all'
+  tierFilter.value = 'all'
+}
+
+watch(filteredModelsForPicker, (list) => {
+  if (!list.length) return
+  if (!list.some(m => m.id === selectedModelId.value)) {
+    selectedModelId.value = list[0].id
+  }
+})
+
 const modelMetaBadge = computed(() => {
-  const m = activeModel.value
+  const m = (selectedModel.value ?? catalogModels[0]) as ModelPresetWithFit | undefined
   if (!m) return ''
   const parts: string[] = []
   if (m.quantization) parts.push(m.quantization)
@@ -447,8 +556,12 @@ const modelMetaBadge = computed(() => {
 })
 
 const maxContextForModel = computed(() => {
-  const raw = activeModel.value?.maxContextTokens
-  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 1024 ? raw : 128000
+  const candidates = [
+    (selectedModel.value as ModelPresetWithFit | undefined)?.maxContextTokens,
+    activeModelA.value?.maxContextTokens,
+    activeModelB.value?.maxContextTokens
+  ].filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 1024)
+  return candidates.length ? Math.min(...candidates) : 128000
 })
 
 const contextOptions = computed(() => {
@@ -461,78 +574,13 @@ const contextOptions = computed(() => {
   return opts.length ? opts : [4096]
 })
 
-function clampContextToModel(value: number, maxCtx: number): number {
-  const safe = Number.isFinite(value) ? Math.max(1024, value) : 16384
-  return Math.min(safe, maxCtx)
-}
-
-const contextTokens = ref<number>(
-  typeof route.query.ctx === 'string' && !Number.isNaN(Number(route.query.ctx))
-    ? clampContextToModel(Number(route.query.ctx), maxContextForModel.value)
-    : clampContextToModel(16384, maxContextForModel.value)
-)
-
 const promptTokens = computed(() => {
   const firstModelStep = effectiveWorkflow.value.steps.find(s => s.promptTokens > 0 || s.outputTokens > 0)
   return firstModelStep?.promptTokens ?? 512
 })
 
-const hwA = computed<CustomPresetRecord>(
-  () => allHardwarePresets.value.find(h => h.id === hwAId.value) ?? selectableHardwarePresets.value[0] ?? fallbackHardware
-)
-const hwB = computed<CustomPresetRecord>(
-  () => allHardwarePresets.value.find(h => h.id === hwBId.value) ?? selectableHardwarePresets.value[0] ?? fallbackHardware
-)
-
-const referenceHardwareForFit = computed<CustomPresetRecord>(() => {
-  const a = hwA.value
-  const b = hwB.value
-  const poolA = poolGbFor(a)
-  const poolB = poolGbFor(b)
-  if (poolA === 0) return b
-  if (poolB === 0) return a
-  return poolA <= poolB ? a : b
-})
-
-const sortedModelsWithFit = computed(() =>
-  sortModelsByTaskFit(catalogModels, {
-    hardware: referenceHardwareForFit.value,
-    task: derivedTaskType.value,
-    targetContextTokens: contextTokens.value
-  })
-)
-
-const groupedModelsWithFit = computed(() => {
-  const byGroup = new Map<string, Array<{ model: ModelPresetWithFit; fit: ReturnType<typeof evaluateModelTaskFit> }>>()
-
-  for (const group of modelGroups) {
-    byGroup.set(group, [])
-  }
-
-  for (const entry of sortedModelsWithFit.value) {
-    const groupName = entry.model.group ?? 'Preset storici'
-    if (!byGroup.has(groupName)) byGroup.set(groupName, [])
-    byGroup.get(groupName)!.push(entry)
-  }
-
-  return Array.from(byGroup.entries())
-    .map(([group, items]) => ({
-      group,
-      items,
-      bestRank: items.reduce((max, item) => {
-        const rank = item.fit.badge === 'green' ? 2 : item.fit.badge === 'yellow' ? 1 : 0
-        return Math.max(max, rank)
-      }, 0)
-    }))
-    .sort((a, b) => b.bestRank - a.bestRank)
-})
-
-const orderedModelIds = computed(() =>
-  groupedModelsWithFit.value.flatMap(groupEntry => groupEntry.items.map(entry => entry.model.id))
-)
-
 const fitA = computed(() =>
-  evaluateModelTaskFit(activeModel.value, {
+  evaluateModelTaskFit(activeModelA.value, {
     hardware: hwA.value,
     task: derivedTaskType.value,
     targetContextTokens: contextTokens.value
@@ -540,7 +588,7 @@ const fitA = computed(() =>
 )
 
 const fitB = computed(() =>
-  evaluateModelTaskFit(activeModel.value, {
+  evaluateModelTaskFit(activeModelB.value, {
     hardware: hwB.value,
     task: derivedTaskType.value,
     targetContextTokens: contextTokens.value
@@ -563,10 +611,10 @@ const optionIdsForLaneB = computed(() => optionsForLaneB.value.map(item => item.
 const { estimateInference } = useInferenceMath()
 
 const estA = computed(() => {
-  if (!hwA.value || !activeModel.value) return null
+  if (!hwA.value || !activeModelA.value) return null
   return estimateInference(
     hwA.value,
-    activeModel.value,
+    activeModelA.value,
     contextTokens.value,
     promptTokens.value,
     1,
@@ -575,10 +623,10 @@ const estA = computed(() => {
 })
 
 const estB = computed(() => {
-  if (!hwB.value || !activeModel.value) return null
+  if (!hwB.value || !activeModelB.value) return null
   return estimateInference(
     hwB.value,
-    activeModel.value,
+    activeModelB.value,
     contextTokens.value,
     promptTokens.value,
     1,
@@ -586,12 +634,19 @@ const estB = computed(() => {
   )
 })
 
+const showFitGateA = computed(
+  () => laneA.canSuggestOverride.value || estA.value?.fitsInMemory === false
+)
+const showFitGateB = computed(
+  () => laneB.canSuggestOverride.value || estB.value?.fitsInMemory === false
+)
+
 const simA = computed(() =>
   simulateWorkflowForLane({
     preset: effectiveWorkflow.value,
     hardware: hwA.value,
-    activeModel: activeModel.value,
-    modelCatalog: modelPresets,
+    activeModel: activeModelA.value,
+    modelCatalog: catalogModels,
     baseContextTokens: contextTokens.value,
     psuTier: psuTier.value,
     estimateInference,
@@ -603,8 +658,8 @@ const simB = computed(() =>
   simulateWorkflowForLane({
     preset: effectiveWorkflow.value,
     hardware: hwB.value,
-    activeModel: activeModel.value,
-    modelCatalog: modelPresets,
+    activeModel: activeModelB.value,
+    modelCatalog: catalogModels,
     baseContextTokens: contextTokens.value,
     psuTier: psuTier.value,
     estimateInference,
@@ -645,7 +700,9 @@ function poolGbFor(hw: CustomPresetRecord | undefined): number {
   if (!hw) return 0
   const vram = Number.isFinite(hw.vramGb) ? Math.max(0, hw.vramGb) : 0
   const ram = Number.isFinite(hw.ramGb) ? Math.max(0, hw.ramGb) : 0
-  return hw.mode === 'unified' ? Math.max(vram, ram) : vram + ram
+  if (hw.mode === 'unified') return Math.max(vram, ram)
+  if (hw.mode === 'cpu-only') return ram > 0 ? ram : vram
+  return vram + ram
 }
 
 function poolBreakdownFor(hw: CustomPresetRecord | undefined): string {
@@ -653,6 +710,7 @@ function poolBreakdownFor(hw: CustomPresetRecord | undefined): string {
   const vram = Number.isFinite(hw.vramGb) ? Math.max(0, hw.vramGb) : 0
   const ram = Number.isFinite(hw.ramGb) ? Math.max(0, hw.ramGb) : 0
   if (hw.mode === 'unified') return `Unified ${Math.max(vram, ram)} GB`
+  if (hw.mode === 'cpu-only') return `CPU-only ${ram > 0 ? ram : vram} GB RAM`
   return `${vram}G VRAM + ${ram}G RAM`
 }
 
@@ -740,7 +798,7 @@ function deletePresetFor(lane: 'a' | 'b') {
   if (!confirmDeletePreset(current.name)) return
 
   try {
-    customPresets.value = deleteCustomPreset(current.id)
+    customPresets.value = sanitizeCustomPresets(deleteCustomPreset(current.id))
   } catch {
     customPresets.value = customPresets.value.filter(item => item.id !== current.id)
   }
@@ -763,7 +821,7 @@ function deletePresetFor(lane: 'a' | 'b') {
 }
 
 function onProfileCreated(profile: HardwareProfile, lane: 'a' | 'b') {
-  customPresets.value = loadCustomPresets()
+  customPresets.value = sanitizeCustomPresets(loadCustomPresets())
   const targetId = allHardwarePresets.value.some(p => p.id === profile.id)
     ? profile.id
     : selectableHardwarePresets.value[0]?.id ?? profile.id
@@ -797,16 +855,17 @@ function stopBoth() {
 function syncLaneIdsFromQuery() {
   const queryA = typeof route.query.a === 'string' ? route.query.a : ''
   const queryB = typeof route.query.b === 'string' ? route.query.b : ''
+  const availableIds = new Set(allHardwarePresets.value.map(h => h.id))
 
-  if (queryA && allHardwarePresets.value.some(h => h.id === queryA)) {
+  if (queryA && availableIds.has(queryA)) {
     hwAId.value = queryA
-  } else if (!allHardwarePresets.value.some(h => h.id === hwAId.value)) {
+  } else if (!availableIds.has(hwAId.value)) {
     hwAId.value = selectableHardwarePresets.value[0]?.id ?? allHardwarePresets.value[0]?.id ?? fallbackHardware.id
   }
 
-  if (queryB && allHardwarePresets.value.some(h => h.id === queryB)) {
+  if (queryB && availableIds.has(queryB)) {
     hwBId.value = queryB
-  } else if (!allHardwarePresets.value.some(h => h.id === hwBId.value)) {
+  } else if (!availableIds.has(hwBId.value)) {
     hwBId.value = selectableHardwarePresets.value[1]?.id ?? selectableHardwarePresets.value[0]?.id ?? hwAId.value
   }
 
@@ -840,15 +899,18 @@ watch(activeWorkflow, (wf) => {
   agentCount.value = clampWorkflowAgents(wf, agentCount.value)
 })
 
-watch([hwAId, hwBId, modelId, workflowId, reasoningEffort, agentCount], () => {
-  if (!isHydrated.value) return
-  stopBoth()
-  streamerA.reset?.()
-  streamerB.reset?.()
-})
+watch(
+  [hwAId, hwBId, selectedModelId, () => overrideIds.value.a, () => overrideIds.value.b, workflowId, reasoningEffort, agentCount],
+  () => {
+    if (!isHydrated.value) return
+    stopBoth()
+    streamerA.reset?.()
+    streamerB.reset?.()
+  }
+)
 
 onMounted(() => {
-  customPresets.value = loadCustomPresets()
+  customPresets.value = sanitizeCustomPresets(loadCustomPresets())
   syncLaneIdsFromQuery()
   if (contextTokens.value > maxContextForModel.value) {
     contextTokens.value = maxContextForModel.value
@@ -861,7 +923,7 @@ onUnmounted(() => {
 })
 
 watch(
-  [hwAId, hwBId, modelId, contextTokens, psuTier, workflowId, agentCount, reasoningEffort, replaySpeed],
+  [hwAId, hwBId, selectedModelId, contextTokens, psuTier, workflowId, agentCount, reasoningEffort, replaySpeed],
   ([a, b, model, ctx, psu, wf, agents, effort, speed]) => {
     if (!isHydrated.value || !a || !b) return
     const nextQuery = {
@@ -1018,37 +1080,99 @@ watch(
             </select>
           </label>
 
-          <label
-            class="flex items-center gap-2 text-xs text-slate-300"
-            :title="wheelSelectEnabled ? 'Usa la rotella del mouse per scorrere i modelli nell’ordine del badge' : undefined"
-          >
-            <span>Modello</span>
-            <select
-              v-model="modelId"
-              class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
-              @wheel="handleWheelCycle($event, orderedModelIds, modelId, v => (modelId = v))"
-            >
-              <optgroup
-                v-for="groupEntry in groupedModelsWithFit"
-                :key="groupEntry.group"
-                :label="groupEntry.group"
+          <!-- Selezione modello globale filtrata (provider + taglia + menu compatto) -->
+          <div class="flex flex-col gap-1.5 rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <label
+                class="flex items-center gap-2 text-xs text-slate-300"
+                :title="wheelSelectEnabled ? 'Usa la rotella del mouse per scorrere i modelli filtrati' : undefined"
               >
-                <option
-                  v-for="entry in groupEntry.items"
-                  :key="entry.model.id"
-                  :value="entry.model.id"
+                <span>Modello</span>
+                <select
+                  v-model="selectedModelId"
+                  class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-sm text-white"
+                  @wheel="
+                    handleWheelCycle(
+                      $event,
+                      filteredModelIds,
+                      selectedModelId,
+                      v => (selectedModelId = v),
+                      { disabled: filteredModelIds.length <= 1 }
+                    )
+                  "
                 >
-                  {{ FIT_BADGE_STYLES[entry.fit.badge].dot }} {{ entry.model.name }}{{ entry.model.hint ? ` — ${entry.model.hint}` : '' }}
-                </option>
-              </optgroup>
-            </select>
-            <span
-              v-if="modelMetaBadge"
-              class="hidden rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-300 xl:inline-block"
-            >
-              {{ modelMetaBadge }}
-            </span>
-          </label>
+                  <option
+                    v-if="filteredModelsForPicker.length === 0"
+                    disabled
+                    :value="selectedModelId"
+                  >
+                    Nessun modello per {{ vendorFilter }} + {{ tierFilter }}
+                  </option>
+                  <optgroup
+                    v-for="groupEntry in groupedPickerModels"
+                    :key="groupEntry.group"
+                    :label="groupEntry.group"
+                  >
+                    <option
+                      v-for="m in groupEntry.items"
+                      :key="m.id"
+                      :value="m.id"
+                    >
+                      {{ m.name }}{{ m.hint ? ` — ${m.hint}` : '' }}
+                    </option>
+                  </optgroup>
+                </select>
+              </label>
+              <span
+                v-if="modelMetaBadge"
+                class="rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-300"
+              >
+                {{ modelMetaBadge }}
+              </span>
+              <button
+                v-if="filteredModelsForPicker.length === 0"
+                type="button"
+                class="rounded border border-amber-500/50 bg-amber-500/15 px-2 py-1 text-[10px] font-medium text-amber-200 hover:bg-amber-500/25"
+                @click="resetModelFilters"
+              >
+                Reset filtri
+              </button>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-1">
+              <button
+                v-for="vendor in vendorOptions"
+                :key="vendor"
+                type="button"
+                :disabled="vendor !== 'all' && (vendorCountsForTier.get(vendor) ?? 0) === 0"
+                class="rounded border px-1.5 py-0.5 text-[10px] font-medium transition disabled:cursor-not-allowed disabled:opacity-35"
+                :class="
+                  vendorFilter === vendor
+                    ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                    : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
+                "
+                @click="vendorFilter = vendor"
+              >
+                {{ vendor === 'all' ? 'Tutti vendor' : vendor }}
+              </button>
+              <span class="mx-1 text-slate-700">|</span>
+              <button
+                v-for="opt in TIER_FILTER_OPTIONS"
+                :key="opt.value"
+                type="button"
+                :disabled="opt.value !== 'all' && (tierCountsForVendor.get(opt.value) ?? 0) === 0"
+                class="rounded border px-1.5 py-0.5 text-[10px] font-medium transition disabled:cursor-not-allowed disabled:opacity-35"
+                :class="
+                  tierFilter === opt.value
+                    ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                    : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
+                "
+                @click="tierFilter = opt.value"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+          </div>
 
           <label
             class="flex items-center gap-2 text-xs text-slate-300"
@@ -1130,15 +1254,21 @@ watch(
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
           <div class="flex flex-wrap items-center gap-2">
             <span class="rounded bg-sky-500/20 px-2 py-0.5 text-xs font-semibold text-sky-300">LANE A</span>
-            <select
-              v-model="hwAId"
-              class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-sm text-white"
-              @wheel="handleWheelCycle($event, optionIdsForLaneA, hwAId, v => (hwAId = v))"
-            >
-              <option v-for="hw in optionsForLaneA" :key="hw.id" :value="hw.id">
-                {{ hw.isCustom ? `★ ${hw.name}` : hw.name }}
-              </option>
-            </select>
+            <div class="min-w-0">
+              <select
+                v-model="hwAId"
+                class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-sm text-white"
+                :title="hwA?.hint ? `${hwA.name} — ${hwA.hint}` : hwA?.name"
+                @wheel="handleWheelCycle($event, optionIdsForLaneA, hwAId, v => (hwAId = v))"
+              >
+                <option v-for="hw in optionsForLaneA" :key="hw.id" :value="hw.id">
+                  {{ hw.isCustom ? `★ ${hw.name}` : hw.name }}
+                </option>
+              </select>
+              <p v-if="hwA?.hint" class="mt-0.5 truncate text-[11px] text-slate-400">
+                {{ hwA.hint }}
+              </p>
+            </div>
             <span
               v-if="hwA?.category"
               class="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-300"
@@ -1194,8 +1324,103 @@ watch(
           </div>
         </div>
 
-        <div class="border-b border-slate-800/70 bg-slate-950/35 px-4 py-1.5 text-[11px] text-slate-400">
-          Fit {{ TASK_LABELS[derivedTaskType] }} (stima ~{{ fitA.estimatedFootprintGb }} GB): {{ fitA.reason }}
+        <div class="border-b border-slate-800/70 bg-slate-950/35 px-4 py-2 text-[11px] text-slate-300 space-y-1.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-slate-400">
+              Modello attivo: <strong class="text-slate-100">{{ activeModelA.name }}</strong>
+              <span v-if="matchEnabled.a && overrideIds.a" class="ml-1 rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] text-sky-300">
+                Override lane{{ !laneA.hasLocalFallback.value ? ' · no fallback' : '' }}
+              </span>
+              <span v-else class="ml-1 text-[10px] text-slate-500">(globale)</span>
+            </span>
+            <button
+              v-if="matchEnabled.a && overrideIds.a"
+              type="button"
+              class="text-[10px] text-sky-400 hover:underline"
+              @click="laneA.setMatchEnabled(false)"
+            >
+              Ripristina globale
+            </button>
+          </div>
+
+          <div class="text-slate-400">
+            Fit {{ TASK_LABELS[derivedTaskType] }} (stima ~{{ fitA.estimatedFootprintGb }} GB): {{ fitA.reason }}
+          </div>
+
+          <div
+            v-if="showFitGateA"
+            class="rounded-md border border-rose-500/35 bg-rose-500/10 p-2"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-rose-200">
+                {{
+                  laneA.selectedFit.value.replacementGate.reason ||
+                    laneA.selectedFit.value.memoryReason ||
+                    `Rischio OOM / memoria insufficiente (${estA?.requiredMemoryGb ?? '?'} / ${poolGbFor(hwA)} GB)`
+                }}
+              </span>
+              <label class="flex cursor-pointer items-center gap-1.5 text-slate-200">
+                <input
+                  type="checkbox"
+                  :checked="matchEnabled.a"
+                  class="rounded border-slate-600 bg-slate-900"
+                  @change="laneA.setMatchEnabled(($event.target as HTMLInputElement).checked)"
+                />
+                <span>Vuoi associare un modello più adatto?</span>
+              </label>
+            </div>
+
+            <div v-if="matchEnabled.a" class="mt-2 space-y-2">
+              <div class="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  class="rounded border px-1.5 py-0.5 text-[10px] transition"
+                  :class="
+                    ignoreVendorFilter.a
+                      ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                      : 'border-slate-700 bg-slate-900 text-slate-300'
+                  "
+                  @click="laneA.setIgnoreVendorFilter(!ignoreVendorFilter.a)"
+                >
+                  {{ ignoreVendorFilter.a ? 'Tutti i provider' : `Solo ${vendorFilter}` }}
+                </button>
+                <button
+                  v-for="opt in TIER_FILTER_OPTIONS"
+                  :key="`a-${opt.value}`"
+                  type="button"
+                  class="rounded border px-1.5 py-0.5 text-[10px] transition"
+                  :class="
+                    candidateTierFilter.a === opt.value
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                      : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
+                  "
+                  @click="laneA.setCandidateTierFilter(opt.value)"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+
+              <div v-if="laneA.hasLocalFallback.value" class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="cand in laneA.compatibleCandidates.value.slice(0, 6)"
+                  :key="cand.modelId"
+                  type="button"
+                  class="rounded border px-2 py-1 text-[10px] transition"
+                  :class="
+                    overrideIds.a === cand.modelId
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
+                  "
+                  @click="laneA.setOverrideModel(cand.modelId)"
+                >
+                  {{ cand.modelId }} · {{ cand.vendor }} · {{ cand.tier }} · ~{{ cand.estimatedTps }} t/s
+                </button>
+              </div>
+              <div v-else class="text-rose-300">
+                Nessun modello locale entra in questo profilo: valuta routing API/cloud o riduci il contesto.
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="grid grid-cols-4 gap-2 border-b border-slate-800 bg-slate-950/50 px-4 py-3 text-center">
@@ -1294,15 +1519,21 @@ watch(
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
           <div class="flex flex-wrap items-center gap-2">
             <span class="rounded bg-amber-500/20 px-2 py-0.5 text-xs font-semibold text-amber-300">LANE B</span>
-            <select
-              v-model="hwBId"
-              class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-sm text-white"
-              @wheel="handleWheelCycle($event, optionIdsForLaneB, hwBId, v => (hwBId = v))"
-            >
-              <option v-for="hw in optionsForLaneB" :key="hw.id" :value="hw.id">
-                {{ hw.isCustom ? `★ ${hw.name}` : hw.name }}
-              </option>
-            </select>
+            <div class="min-w-0">
+              <select
+                v-model="hwBId"
+                class="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-sm text-white"
+                :title="hwB?.hint ? `${hwB.name} — ${hwB.hint}` : hwB?.name"
+                @wheel="handleWheelCycle($event, optionIdsForLaneB, hwBId, v => (hwBId = v))"
+              >
+                <option v-for="hw in optionsForLaneB" :key="hw.id" :value="hw.id">
+                  {{ hw.isCustom ? `★ ${hw.name}` : hw.name }}
+                </option>
+              </select>
+              <p v-if="hwB?.hint" class="mt-0.5 truncate text-[11px] text-slate-400">
+                {{ hwB.hint }}
+              </p>
+            </div>
             <span
               v-if="hwB?.category"
               class="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-300"
@@ -1358,8 +1589,103 @@ watch(
           </div>
         </div>
 
-        <div class="border-b border-slate-800/70 bg-slate-950/35 px-4 py-1.5 text-[11px] text-slate-400">
-          Fit {{ TASK_LABELS[derivedTaskType] }} (stima ~{{ fitB.estimatedFootprintGb }} GB): {{ fitB.reason }}
+        <div class="border-b border-slate-800/70 bg-slate-950/35 px-4 py-2 text-[11px] text-slate-300 space-y-1.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-slate-400">
+              Modello attivo: <strong class="text-slate-100">{{ activeModelB.name }}</strong>
+              <span v-if="matchEnabled.b && overrideIds.b" class="ml-1 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">
+                Override lane{{ !laneB.hasLocalFallback.value ? ' · no fallback' : '' }}
+              </span>
+              <span v-else class="ml-1 text-[10px] text-slate-500">(globale)</span>
+            </span>
+            <button
+              v-if="matchEnabled.b && overrideIds.b"
+              type="button"
+              class="text-[10px] text-amber-400 hover:underline"
+              @click="laneB.setMatchEnabled(false)"
+            >
+              Ripristina globale
+            </button>
+          </div>
+
+          <div class="text-slate-400">
+            Fit {{ TASK_LABELS[derivedTaskType] }} (stima ~{{ fitB.estimatedFootprintGb }} GB): {{ fitB.reason }}
+          </div>
+
+          <div
+            v-if="showFitGateB"
+            class="rounded-md border border-rose-500/35 bg-rose-500/10 p-2"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-rose-200">
+                {{
+                  laneB.selectedFit.value.replacementGate.reason ||
+                    laneB.selectedFit.value.memoryReason ||
+                    `Rischio OOM / memoria insufficiente (${estB?.requiredMemoryGb ?? '?'} / ${poolGbFor(hwB)} GB)`
+                }}
+              </span>
+              <label class="flex cursor-pointer items-center gap-1.5 text-slate-200">
+                <input
+                  type="checkbox"
+                  :checked="matchEnabled.b"
+                  class="rounded border-slate-600 bg-slate-900"
+                  @change="laneB.setMatchEnabled(($event.target as HTMLInputElement).checked)"
+                />
+                <span>Vuoi associare un modello più adatto?</span>
+              </label>
+            </div>
+
+            <div v-if="matchEnabled.b" class="mt-2 space-y-2">
+              <div class="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  class="rounded border px-1.5 py-0.5 text-[10px] transition"
+                  :class="
+                    ignoreVendorFilter.b
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                      : 'border-slate-700 bg-slate-900 text-slate-300'
+                  "
+                  @click="laneB.setIgnoreVendorFilter(!ignoreVendorFilter.b)"
+                >
+                  {{ ignoreVendorFilter.b ? 'Tutti i provider' : `Solo ${vendorFilter}` }}
+                </button>
+                <button
+                  v-for="opt in TIER_FILTER_OPTIONS"
+                  :key="`b-${opt.value}`"
+                  type="button"
+                  class="rounded border px-1.5 py-0.5 text-[10px] transition"
+                  :class="
+                    candidateTierFilter.b === opt.value
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                      : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
+                  "
+                  @click="laneB.setCandidateTierFilter(opt.value)"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+
+              <div v-if="laneB.hasLocalFallback.value" class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="cand in laneB.compatibleCandidates.value.slice(0, 6)"
+                  :key="cand.modelId"
+                  type="button"
+                  class="rounded border px-2 py-1 text-[10px] transition"
+                  :class="
+                    overrideIds.b === cand.modelId
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
+                  "
+                  @click="laneB.setOverrideModel(cand.modelId)"
+                >
+                  {{ cand.modelId }} · {{ cand.vendor }} · {{ cand.tier }} · ~{{ cand.estimatedTps }} t/s
+                </button>
+              </div>
+              <div v-else class="text-rose-300">
+                Nessun modello locale entra in questo profilo: valuta routing API/cloud o riduci il contesto.
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="grid grid-cols-4 gap-2 border-b border-slate-800 bg-slate-950/50 px-4 py-3 text-center">

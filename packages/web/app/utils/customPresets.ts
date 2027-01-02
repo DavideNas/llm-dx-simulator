@@ -121,8 +121,9 @@ function isEdgeOrCpuOnlyRecord(
   category?: HardwareCategory
 ): boolean {
   if (item.mode === 'cpu-only') return true
-  const hay = `${item.id ?? ''} ${item.name ?? ''}`.toLowerCase()
-  return category === 'mini' && (hay.includes('rpi') || hay.includes('raspberry'))
+  const hay = `${item.id ?? ''} ${item.name ?? ''} ${item.components?.cpu ?? ''} ${item.components?.gpu ?? ''} ${item.draft?.rawInput ?? ''}`.toLowerCase()
+  if (hay.includes('rpi') || hay.includes('raspberry')) return true
+  return category === 'mini' && (item.vramGb ?? 0) <= 0 && !hasExplicitUnifiedSoC(item)
 }
 
 function normalizeMode(
@@ -145,7 +146,8 @@ function normalizeMode(
 
 function normalizeComponents(
   item: CustomPresetRecord,
-  safeRamGb: number
+  safeRamGb: number,
+  isEdge: boolean
 ): HardwareComponentsMeta | undefined {
   const raw = item.components
   const draft = item.draft
@@ -159,8 +161,9 @@ function normalizeComponents(
       ? `DDR5-${draft.ddr5MtPerSec} MT/s`
       : undefined)
 
-  const rawRamGb =
-    typeof raw?.ramGb === 'number' && Number.isFinite(raw.ramGb) && raw.ramGb > 0
+  const rawRamGb = isEdge
+    ? safeRamGb
+    : typeof raw?.ramGb === 'number' && Number.isFinite(raw.ramGb) && raw.ramGb > 0
       ? raw.ramGb
       : typeof draft?.ramCapacityGb === 'number' &&
           Number.isFinite(draft.ramCapacityGb) &&
@@ -187,25 +190,26 @@ function normalizeRecord(item: CustomPresetRecord): CustomPresetRecord {
     normalizedCategory
   )
   const minRam = isEdge ? 1 : MIN_RAM_CAPACITY_GB
-  const defaultRam = isEdge ? 8 : MIN_RAM_CAPACITY_GB
+  const defaultRam = isEdge ? 4 : MIN_RAM_CAPACITY_GB
 
   const safeRamGb =
-    typeof item.ramGb === 'number' && Number.isFinite(item.ramGb)
+    typeof item.ramGb === 'number' && Number.isFinite(item.ramGb) && item.ramGb > 0
       ? Math.max(minRam, item.ramGb)
       : defaultRam
 
-  const fallbackWatts = normalizedDualGpu ? 750 : isEdge ? 15 : 350
+  const fallbackWatts = normalizedDualGpu ? 750 : isEdge ? 5 : 350
   const safeEstimatedWatts = sanitizeWattsValue(item.estimatedWatts, fallbackWatts)
   const safeTdpWatts =
     typeof item.tdpWatts === 'number'
       ? sanitizeWattsValue(item.tdpWatts, safeEstimatedWatts)
       : item.tdpWatts
-  const normalizedComponents = normalizeComponents(item, safeRamGb)
+  const normalizedComponents = normalizeComponents(item, safeRamGb, isEdge)
 
   const normalizedDraft = item.draft
     ? {
         ...item.draft,
         category: normalizedCategory ?? item.draft.category,
+        ramCapacityGb: isEdge ? safeRamGb : item.draft.ramCapacityGb,
         dualGpuEnabled: Boolean(normalizedDualGpu?.enabled),
         secondaryGpuId: normalizedDualGpu?.secondaryGpuId
       }
@@ -214,7 +218,7 @@ function normalizeRecord(item: CustomPresetRecord): CustomPresetRecord {
   return {
     ...item,
     category: normalizedCategory,
-    mode: normalizedMode,
+    mode: isEdge && !normalizedDualGpu ? 'cpu-only' : normalizedMode,
     ramGb: safeRamGb,
     estimatedWatts: safeEstimatedWatts,
     tdpWatts: safeTdpWatts,
