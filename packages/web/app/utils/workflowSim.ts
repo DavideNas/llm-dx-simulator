@@ -56,6 +56,7 @@ export interface SimulatedWorkflowStep {
   modelSwapped: boolean
   regime: string
   fitsInMemory: boolean
+  memoryPressure: boolean
   requiredMemoryGb: number
   poolMemoryGb: number
   tps: number
@@ -87,6 +88,8 @@ export interface WorkflowSimulationResult {
   peakMemoryGb: number
   poolMemoryGb: number
   anyOomRisk: boolean
+  anyMemoryPressure: boolean
+  degradedExecution: boolean
   swapCount: number
   bottleneckStepId: string | null
 }
@@ -94,6 +97,10 @@ export interface WorkflowSimulationResult {
 function finiteNonNegative(value: unknown, fallback = 0): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
   return Math.max(0, value)
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
 }
 
 function getHardwarePoolGb(hw: CustomPresetRecord): number {
@@ -250,6 +257,7 @@ export function simulateWorkflowForLane(params: {
   let carriedContextTokens = 0
   let peakMemoryGb = 0
   let anyOomRisk = false
+  let anyMemoryPressure = false
   let swapCount = 0
 
   let totalModelSec = 0
@@ -328,7 +336,18 @@ export function simulateWorkflowForLane(params: {
         : 1
     const tps = rawTps > 0 ? rawTps * bandwidthContentionFactor : 0
 
-    const prefillSecPerIter = est ? finiteNonNegative(est.ttftSeconds, 0) : 0
+    const stepRegime = hasModelWork ? (est?.regime ?? 'full-vram') : 'io-wait'
+    const basePrefillSecPerIter = est ? finiteNonNegative(est.ttftSeconds, 0) : 0
+    const contextRatioForPrefill =
+      hasModelWork && promptTokens > 0
+        ? clamp(effectiveContextTokens / Math.max(promptTokens, 64), 1, 6)
+        : 1
+    const stepContextPrefillFactor =
+      stepRegime === 'cpu-only'
+        ? clamp(Math.pow(contextRatioForPrefill, 0.45), 1, 2.5)
+        : clamp(Math.pow(contextRatioForPrefill, 0.2), 1, 1.45)
+    const prefillSecPerIter = basePrefillSecPerIter * stepContextPrefillFactor
+
     const decodeSecPerIter =
       est && outputTokens > 0 && tps > 0 ? outputTokens / tps : 0
 
@@ -337,7 +356,7 @@ export function simulateWorkflowForLane(params: {
         ? Math.min(1, Math.max(0, step.carryContextRatio))
         : 0
 
-    const repeatPrefillScale = iterations > 1 ? 1 - carryRatio * 0.65 : 1
+    const repeatPrefillScale = iterations > 1 ? 1 - carryRatio * 0.35 : 1
     const effectivePrefillIterations = 1 + (iterations - 1) * repeatPrefillScale
 
     const prefillSec = Number((prefillSecPerIter * effectivePrefillIterations).toFixed(2))
@@ -345,14 +364,6 @@ export function simulateWorkflowForLane(params: {
 
     const externalIoPerIter = finiteNonNegative(step.externalIoSeconds, 0)
     const externalSec = Number((externalIoPerIter * iterations).toFixed(2))
-
-    const totalSec = Number((prefillSec + decodeSec + swapSec + externalSec).toFixed(2))
-    const activeSecForPower = prefillSec + decodeSec + swapSec
-
-    const idleOrWallWatts = est
-      ? finiteNonNegative(est.wallWatts, 100)
-      : Math.max(15, Math.round(finiteNonNegative(hardware.estimatedWatts, 100) * 0.25))
-    const wh = Number((idleOrWallWatts * (activeSecForPower / 3600)).toFixed(3))
 
     const baseMemoryGb = est ? finiteNonNegative(est.requiredMemoryGb, 0) : 0
     const kvOverheadGb =
@@ -363,8 +374,30 @@ export function simulateWorkflowForLane(params: {
     const fitsInMemory =
       poolMemoryGb > 0 ? requiredMemoryGb <= poolMemoryGb : est ? Boolean(est.fitsInMemory) : true
 
+    const poolUsageRatio = poolMemoryGb > 0 ? requiredMemoryGb / poolMemoryGb : 0
+    const memoryPressure =
+      hasModelWork && (!fitsInMemory || (stepRegime === 'cpu-only' && poolUsageRatio > 0.85))
+
+    const thrashFactor = !fitsInMemory
+      ? 1.35
+      : stepRegime === 'cpu-only' && poolUsageRatio > 0.85
+        ? clamp(1 + (poolUsageRatio - 0.85) * 2.5, 1, 1.45)
+        : 1
+
+    const scaledPrefillSec = Number((prefillSec * thrashFactor).toFixed(2))
+    const scaledDecodeSec = Number((decodeSec * thrashFactor).toFixed(2))
+
+    const totalSec = Number((scaledPrefillSec + scaledDecodeSec + swapSec + externalSec).toFixed(2))
+    const activeSecForPower = scaledPrefillSec + scaledDecodeSec + swapSec
+
+    const idleOrWallWatts = est
+      ? finiteNonNegative(est.wallWatts, 100)
+      : Math.max(15, Math.round(finiteNonNegative(hardware.estimatedWatts, 100) * 0.25))
+    const wh = Number((idleOrWallWatts * (activeSecForPower / 3600)).toFixed(3))
+
     if (requiredMemoryGb > peakMemoryGb) peakMemoryGb = requiredMemoryGb
     if (hasModelWork && !fitsInMemory) anyOomRisk = true
+    if (memoryPressure) anyMemoryPressure = true
 
     const totalPromptTokens = promptTokens * iterations
     const totalOutputTokens = outputTokens * iterations
@@ -398,13 +431,14 @@ export function simulateWorkflowForLane(params: {
       modelId: stepModel.id,
       modelName: stepModel.name,
       modelSwapped,
-      regime: hasModelWork ? (est?.regime ?? 'full-vram') : 'io-wait',
+      regime: stepRegime,
       fitsInMemory,
+      memoryPressure,
       requiredMemoryGb,
       poolMemoryGb,
-      tps: tps > 0 ? Number(tps.toFixed(1)) : 0,
-      prefillSec,
-      decodeSec,
+      tps: tps > 0 ? Number((tps / thrashFactor).toFixed(1)) : 0,
+      prefillSec: scaledPrefillSec,
+      decodeSec: scaledDecodeSec,
       swapSec,
       externalSec,
       totalSec,
@@ -414,7 +448,7 @@ export function simulateWorkflowForLane(params: {
       note: step.note
     })
 
-    totalModelSec += prefillSec + decodeSec
+    totalModelSec += scaledPrefillSec + scaledDecodeSec
     totalSwapSec += swapSec
     totalExternalSec += externalSec
     totalWh += wh
@@ -450,6 +484,8 @@ export function simulateWorkflowForLane(params: {
     peakMemoryGb: Number(peakMemoryGb.toFixed(1)),
     poolMemoryGb: Number(poolMemoryGb.toFixed(1)),
     anyOomRisk,
+    anyMemoryPressure,
+    degradedExecution: anyOomRisk || anyMemoryPressure,
     swapCount,
     bottleneckStepId
   }

@@ -115,7 +115,13 @@ export function useInferenceMath() {
         : vramGb + ramGb
 
     const fitsInMemory = requiredMemoryGb <= totalSystemPoolGb
+    const poolUsageRatio = requiredMemoryGb / Math.max(totalSystemPoolGb, 0.1)
     const poolRatio = clamp(totalSystemPoolGb / Math.max(requiredMemoryGb, 0.1), 0.25, 1)
+
+    const memoryPressureFactor =
+      poolUsageRatio > 0.8
+        ? clamp(1 - (poolUsageRatio - 0.8) * 1.4, 0.55, 1)
+        : 1
 
     const vramCapacity = hardware.mode === 'unified' ? totalSystemPoolGb : vramGb
     const vramRatio =
@@ -135,8 +141,10 @@ export function useInferenceMath() {
     } else if (hardware.mode === 'cpu-only' || vramGb <= 0) {
       regime = 'cpu-only'
       baseBandwidthGBs = ramBandwidthGBs
-      regimeEfficiency = 0.58
-      offloadPenalty = fitsInMemory ? 1 : clamp(0.3 + poolRatio * 0.4, 0.3, 0.8)
+      regimeEfficiency = 0.48
+      offloadPenalty = fitsInMemory
+        ? memoryPressureFactor
+        : clamp(0.3 + poolRatio * 0.4, 0.3, 0.8) * memoryPressureFactor
     } else if (vramCapacity >= requiredMemoryGb) {
       regime = 'full-vram'
       const dualBoost = isDualGpuDiscrete ? 1.15 : 1
@@ -200,19 +208,30 @@ export function useInferenceMath() {
           ? 0.0011
           : regime === 'hybrid-offload'
             ? 0.0028
-            : 0.006
+            : 0.018
 
     const dualPrefillFactor = isDualGpuDiscrete ? 0.9 : 1
     const attentionOverhead = 1 + Math.pow(contextPressure, 1.4) * 1.35
+    const contextRatio = Math.max(1, safeCtx / Math.max(safePrompt, 64))
+    const contextPrefillScale =
+      regime === 'cpu-only'
+        ? clamp(1 + Math.log2(contextRatio) * 0.65, 1, 5.5)
+        : clamp(1 + Math.log2(contextRatio) * 0.15, 1, 1.8)
     const hybridPrefillPenalty =
       regime === 'hybrid-offload' ? 1 + offloadFraction * 0.45 : 1
 
     const overflowSeverity = fitsInMemory ? 0 : clamp(1 - poolRatio, 0, 0.75)
-    const memoryThrashMultiplier = fitsInMemory
-      ? 1
-      : regime === 'hybrid-offload'
-        ? 1.4 + overflowSeverity * 2.2
-        : 1.3 + overflowSeverity * 1.7
+    const pressureTtftScale =
+      regime === 'cpu-only' && poolUsageRatio > 0.8
+        ? clamp(1 + (poolUsageRatio - 0.8) * 6, 1, 2.5)
+        : 1
+    const memoryThrashMultiplier = (
+      fitsInMemory
+        ? 1
+        : regime === 'hybrid-offload'
+          ? 1.4 + overflowSeverity * 2.2
+          : 1.3 + overflowSeverity * 1.7
+    ) * pressureTtftScale
 
     const modelScale = Math.pow(Math.max(1, activeParamsB) / 32, 0.85)
 
@@ -239,6 +258,7 @@ export function useInferenceMath() {
           computeScalingFactor *
           modelScale *
           attentionOverhead *
+          contextPrefillScale *
           hybridPrefillPenalty) /
           safeMatch) *
           memoryThrashMultiplier
